@@ -1,22 +1,15 @@
 import { useState, useMemo, useRef, useCallback, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Card, CardContent } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Tabs, TabsContent } from '@/components/ui/tabs';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
-import { Shield, AlertCircle, Building2, ShoppingCart, Mail, Eye, EyeOff, Check, X, Lock, Sparkles, KeyRound, Timer, Fingerprint } from 'lucide-react';
+import { Shield, ShieldCheck, AlertCircle, Building2, ShoppingCart, Eye, EyeOff, Check, X, KeyRound, Timer, Fingerprint, Lock, ArrowLeft } from 'lucide-react';
 import { startAuthentication } from '@simplewebauthn/browser';
-import { Alert, AlertDescription } from '@/components/ui/alert';
 import { useAuth } from '@/hooks/useAuth';
 import { HelpButton } from '@/components/support/HelpButton';
 import { useToast } from '@/hooks/use-toast';
-import ParticleBackground from './ParticleBackground';
 import { TurnstileWidget } from './TurnstileWidget';
 import { supabase } from '@/integrations/supabase/client';
-import { BackgroundBeamsWithCollision } from '@/components/ui/background-beams-with-collision';
 import { z } from 'zod';
+import './auth-landing.css';
 
 // --- Rate Limiting Utilities ---
 const LOCKOUT_TIERS = [
@@ -116,29 +109,39 @@ const SIGNUP_ENABLED = false;
 // and the divider above the email form.
 const GOOGLE_SIGNIN_ENABLED = false;
 
-const Wordmark = ({ size = 24, className = "", invertLogo = false }: { size?: number, className?: string, invertLogo?: boolean }) => (
-  <span className={`flex items-center gap-3 ${className}`}>
-    <img src="/logo.png" alt="TraceR2C Logo" className={`object-contain ${invertLogo ? 'brightness-0 invert' : ''}`} style={{ width: size * 1.6, height: size * 1.6 }} />
-    <span className="flex items-baseline gap-2">
-      <span className="font-serif leading-none" style={{ fontSize: size }}>
-        TraceR2C
-      </span>
-      <span className="hidden font-data text-[10px] uppercase tracking-[0.2em] opacity-70 sm:inline">
-        / compliance OS
-      </span>
-    </span>
-  </span>
-);
+// Passkey sign-in is currently hidden on the login page. The handler and the
+// passkey edge functions are kept intact; flip to `true` to show the
+// "Sign in with a passkey" button again.
+const PASSKEY_SIGNIN_ENABLED = false;
+
+// People panel: the role photos from the tracer2c.com homepage ("For the people
+// who sign off on every lot"). Pexels licence, roles only — no names or quotes.
+const SLIDE_MS = 6500;
+const PEOPLE = [
+  {
+    src: '/auth/qa-line.jpg',
+    role: 'Quality',
+    line: 'Every COA checked against your spec, with the source one click away.',
+    alt: 'A quality technician in a hairnet and gloves inspecting product on a production line',
+    pos: '62% 40%',
+  },
+  {
+    src: '/auth/receiving.jpg',
+    role: 'Receiving',
+    line: 'See which lots are cleared before the pallet moves.',
+    alt: 'A warehouse worker in gloves checking a delivery on a tablet',
+    pos: '50% 28%',
+  },
+  {
+    src: '/auth/reviewer-floor.jpg',
+    role: 'Your reviewer',
+    line: 'Make the call. TraceR2C lays out the evidence.',
+    alt: 'A reviewer checking stock records on a tablet between warehouse shelves',
+    pos: '55% 25%',
+  },
+];
 
 const AuthPage = () => {
-  const navigate = useNavigate();
-
-  const nav = [
-    { label: 'Platform', href: '/#platform' },
-    { label: 'How it reads', href: '/#how' },
-    { label: 'Solutions', href: '/#solutions' },
-  ];
-
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
@@ -579,625 +582,511 @@ const AuthPage = () => {
   };
 
 
+  const SITE = 'https://tracer2c.com';
+  const year = new Date().getFullYear();
+
+  // People panel: cycle through the homepage's role photos.
+  const [slide, setSlide] = useState(0);
+  const [slidesPaused, setSlidesPaused] = useState(false);
+  useEffect(() => {
+    if (typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      setSlidesPaused(true);
+      return;
+    }
+    if (slidesPaused) return;
+    const id = window.setTimeout(() => setSlide((s) => (s + 1) % PEOPLE.length), SLIDE_MS);
+    return () => window.clearTimeout(id);
+  }, [slide, slidesPaused]);
+  const person = PEOPLE[slide];
+
+  const fieldError = (key: string) =>
+    errors[key] ? (
+      <p id={`${key}-error`} className="r2l-err">
+        <AlertCircle className="h-3.5 w-3.5" aria-hidden /> {errors[key]}
+      </p>
+    ) : null;
+
   return (
-    <div className="min-h-screen flex flex-col items-center justify-center bg-black text-white px-4 py-10 relative overflow-hidden">
-      {/* Accent dot top-right */}
-      <span aria-hidden className="absolute top-6 right-8 h-1.5 w-1.5 rounded-full bg-[#6366F1]" />
+    <div className={`r2l ${slidesPaused ? 'r2l-paused' : ''}`}>
+      {/* ───────── Left: the people who sign off on every lot ───────── */}
+      <aside className="r2l-art" aria-label="Who TraceR2C is for">
+        <div className="r2l-art-in">
+          {PEOPLE.map((p, i) => (
+            <img
+              key={p.src}
+              src={p.src}
+              alt={i === slide ? p.alt : ''}
+              aria-hidden={i !== slide}
+              className={`r2l-slide ${i === slide ? 'on' : ''}`}
+              style={{ objectPosition: p.pos }}
+              loading={i === 0 ? 'eager' : 'lazy'}
+              decoding="async"
+            />
+          ))}
+          <div className="r2l-art-glow" aria-hidden />
 
-      {/* Centered two-pane card */}
-      <div className="grid w-full max-w-[960px] grid-cols-1 lg:grid-cols-2 rounded-2xl overflow-hidden border border-white/[0.06] bg-[#0B0B0F] shadow-[0_30px_80px_-40px_rgba(0,0,0,0.9)]">
-
-        {/* Left Hero Pane */}
-        <div
-          className="relative hidden lg:flex flex-col justify-between min-h-[600px] p-10 overflow-hidden"
-          style={{
-            // Teal ledger ramp, matching the marketing site's dark evidence
-            // sections. Was a magenta/purple ramp from the old brand.
-            backgroundImage:
-              "radial-gradient(120% 90% at 85% 15%, #0d9e8a 0%, #0a7a6b 34%, #0f2e30 72%, #0a151b 100%)",
-          }}
-        >
-          {/* Grain overlay */}
-          <div
-            aria-hidden
-            className="absolute inset-0 pointer-events-none opacity-[0.35] mix-blend-overlay"
-            style={{ backgroundImage: "url('/grain-texture.webp')", backgroundSize: '420px 420px', backgroundRepeat: 'repeat' }}
-          />
-
-          {/* Wordmark top-left — links out to the public marketing site */}
-          <a
-            href="https://tracer2c.com"
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label="TraceR2C home"
-            className="relative z-10 inline-flex items-start text-white hover:opacity-80 transition-opacity"
-          >
-            <Wordmark size={22} invertLogo className="text-white" />
-          </a>
-
-          {/* Testimonial */}
-          <div className="relative z-10 max-w-[320px]">
-            <div className="font-serif text-6xl leading-none text-white/30 mb-3 select-none">"</div>
-            <p className="font-serif italic text-[22px] leading-[1.35] text-white">
-              Compliance you can read at a glance — every certificate, every clause, every supplier, in one place.
-            </p>
-            <div className="mt-6 flex items-center gap-3">
-              <div className="h-10 w-10 rounded-full bg-white/10 ring-1 ring-white/20 flex items-center justify-center overflow-hidden">
-                <img src="/logo.png" alt="" className="h-6 w-6 object-contain brightness-0 invert opacity-90" />
-              </div>
-              <div className="leading-tight">
-                <div className="text-sm font-semibold text-white">TraceR2C Team</div>
-                <div className="text-xs text-white/55">@tracer2c</div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Right Form Pane */}
-        <div className="relative bg-[#0B0B0F] p-8 sm:p-10 flex flex-col justify-center min-h-[600px]">
-          {/* Grain overlay */}
-          <div
-            aria-hidden
-            className="absolute inset-0 pointer-events-none opacity-[0.12] mix-blend-overlay"
-            style={{ backgroundImage: "url('/grain-texture.webp')", backgroundSize: '420px 420px', backgroundRepeat: 'repeat' }}
-          />
-
-          {/* Mobile wordmark — same outbound link as the desktop wordmark */}
-          <div className="flex lg:hidden items-center justify-center mb-6 relative z-10">
-            <a
-              href="https://tracer2c.com"
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="TraceR2C home"
-              className="inline-flex text-white hover:opacity-80 transition-opacity"
-            >
-              <Wordmark size={22} invertLogo className="text-white" />
+          <div className="r2l-art-top">
+            <a href={SITE} aria-label="TraceR2C home">
+              <img src="/brand/lockup-horizontal-color-on-dark.svg" alt="TraceR2C" width={160} height={28} />
+            </a>
+            <a className="r2l-glass" href={SITE} aria-label="Back to tracer2c.com">
+              <ArrowLeft className="h-3.5 w-3.5" aria-hidden />
+              <span>tracer2c.com</span>
             </a>
           </div>
 
-          <div className="auth-plasma relative z-10 w-full max-w-sm mx-auto">
-            <div className="mb-6">
-              <h2 className="text-[22px] font-semibold text-white tracking-tight">
-                {authStep === 'mfa' ? 'Verify Identity' : 'Welcome to TraceR2C'}
-              </h2>
-              <p className="text-[13px] text-white/55 mt-1">
-                {authStep === 'mfa'
-                  ? 'Complete two-factor authentication'
-                  : SIGNUP_ENABLED ? 'Sign up or sign in to your account' : 'Sign in to your account'}
-              </p>
-            </div>
-
-            {/* Google sign-in (hidden during MFA & signup-only flows show it too) */}
-            {GOOGLE_SIGNIN_ENABLED && authStep === 'credentials' && (
-              <>
-                <Button
+          <div className="r2l-art-foot">
+            <span className="r2l-role" key={`role-${slide}`}>{person.role}</span>
+            <h2>For the people who sign off on every lot.</h2>
+            <p className="r2l-cap" aria-live="polite"><span key={`cap-${slide}`}>{person.line}</span></p>
+            <div className="r2l-thumbs" role="group" aria-label="Choose a photo">
+              {PEOPLE.map((p, i) => (
+                <button
+                  key={p.src}
                   type="button"
-                  onClick={handleGoogleSignIn}
-                  disabled={loading}
-                  className="w-full h-11 mb-4 bg-[#1A1A1F] hover:bg-[#22222A] border border-white/[0.08] text-white font-medium rounded-md flex items-center justify-center gap-3"
+                  className="r2l-thumb"
+                  aria-current={i === slide}
+                  aria-label={`Show ${p.role}`}
+                  style={{ ['--dur' as string]: `${SLIDE_MS}ms` }}
+                  onClick={() => { setSlide(i); setSlidesPaused(true); }}
                 >
-                  <svg width="16" height="16" viewBox="0 0 48 48" aria-hidden>
-                    <path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3c-1.6 4.7-6.1 8-11.3 8-6.6 0-12-5.4-12-12s5.4-12 12-12c3 0 5.8 1.1 7.9 3l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.2-.1-2.3-.4-3.5z"/>
-                    <path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 16 19 13 24 13c3 0 5.8 1.1 7.9 3l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/>
-                    <path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.5-5.2l-6.2-5.2C29.2 35 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/>
-                    <path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.3-2.3 4.3-4.3 5.6l6.2 5.2C40.9 35.5 44 30.2 44 24c0-1.2-.1-2.3-.4-3.5z"/>
-                  </svg>
-                  Continue with Google
-                </Button>
+                  <img src={p.src} alt="" style={{ objectPosition: p.pos }} />
+                  <span>{p.role}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      </aside>
 
-                <div className="relative my-5">
-                  <div className="absolute inset-0 flex items-center">
-                    <span className="w-full border-t border-white/[0.08]" />
-                  </div>
-                  <div className="relative flex justify-center">
-                    <span className="bg-[#0B0B0F] px-3 text-[11px] uppercase tracking-wider text-white/40">or</span>
-                  </div>
-                </div>
-              </>
-            )}
+      {/* ───────── Right: sign in ───────── */}
+      <main className="r2l-pane">
+        <div className="r2l-pane-top">
+          {!SIGNUP_ENABLED && (
+            <span>New to TraceR2C? <a className="r2l-link" href={`${SITE}/demo/`}>Book a demo</a></span>
+          )}
+        </div>
 
+        <div className="r2l-sheet">
+          <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
+            <TabsContent value="login" className="mt-0 focus-visible:ring-0 focus-visible:ring-offset-0">
+              {authStep === 'credentials' ? (
+                <div key="creds" className="r2l-in">
+                  <span className="r2l-new"><b><Lock className="h-3 w-3" aria-hidden /> Secure</b>Invite-only workspace</span>
+                  <h1>Sign in to TraceR2C</h1>
+                  <p className="r2l-sheet-sub">
+                    {SIGNUP_ENABLED ? (
+                      <>Use your work email.{' '}
+                        <button type="button" className="r2l-link" onClick={() => setActiveTab('signup')}>Create an account</button>
+                      </>
+                    ) : 'Use the work email your team invited.'}
+                  </p>
 
-              <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-                {SIGNUP_ENABLED && authStep === 'credentials' && (
-                  <TabsList className="grid w-full grid-cols-2 mb-6 bg-[var(--r2c-surface-2)]">
-                    <TabsTrigger value="login" className="data-[state=active]:bg-[var(--r2c-stamp)] data-[state=active]:text-white text-[var(--r2c-muted)]">
-                      Login
-                    </TabsTrigger>
-                    <TabsTrigger value="signup" className="data-[state=active]:bg-[var(--r2c-stamp)] data-[state=active]:text-white text-[var(--r2c-muted)]">
-                      Sign Up
-                    </TabsTrigger>
-                  </TabsList>
-                )}
-                
-                <TabsContent value="login" className="mt-0">
-                  {authStep === 'credentials' ? (
-                    <form onSubmit={handleSignIn} className="space-y-4">
-                      <div className="space-y-2">
-                        <Label htmlFor="email" className="text-foreground">Email</Label>
-                        <Input
-                          id="email"
-                          type="email"
-                          value={email}
-                          onChange={(e) => { setEmail(e.target.value); setErrors(prev => ({ ...prev, email: '' })); }}
-                          placeholder="Enter your email"
-                          className={`h-11 ${errors.email ? 'border-destructive focus-visible:ring-destructive' : ''}`}
-                          disabled={loading}
-                          maxLength={255}
-                        />
-                        {errors.email && (
-                          <p className="text-xs text-destructive flex items-center gap-1">
-                            <AlertCircle className="w-3 h-3" /> {errors.email}
-                          </p>
-                        )}
-                      </div>
-                      
-                      <div className="space-y-2">
-                        <Label htmlFor="password" className="text-foreground">Password</Label>
-                        <div className="relative">
-                          <Input
-                            id="password"
-                            type={showPassword ? 'text' : 'password'}
-                            value={password}
-                            onChange={(e) => { setPassword(e.target.value); setErrors(prev => ({ ...prev, password: '' })); }}
-                            placeholder="Enter your password"
-                            className={`h-11 pr-10 ${errors.password ? 'border-destructive focus-visible:ring-destructive' : ''}`}
-                            disabled={loading}
-                            maxLength={128}
-                          />
-                          <button
-                            type="button"
-                            onClick={() => setShowPassword(!showPassword)}
-                            className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
-                          >
-                            {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                          </button>
-                        </div>
-                        {errors.password && (
-                          <p className="text-xs text-destructive flex items-center gap-1">
-                            <AlertCircle className="w-3 h-3" /> {errors.password}
-                          </p>
-                        )}
-                      </div>
-                      
-                      {/* Turnstile Widget - only show when enabled */}
-                      {isTurnstileEnabled && (
-                        <TurnstileWidget
-                          ref={turnstileRef}
-                          siteKey={import.meta.env.VITE_TURNSTILE_SITE_KEY || ''}
-                          onSuccess={(token) => setTurnstileToken(token)}
-                          onExpire={() => setTurnstileToken(null)}
-                          onError={() => setTurnstileToken(null)}
-                        />
-                      )}
-                      
-                      <Button type="submit" className="r2c-glass-btn w-full h-11 text-slate-900 dark:text-white hover:text-slate-900 dark:hover:text-white" disabled={loading || isLoginLocked || (isTurnstileEnabled && !turnstileToken)}>
-                        {isLoginLocked 
-                          ? `Locked (${Math.ceil(loginCooldownRemaining / 1000)}s)` 
-                          : loading ? "Logging In..." : "Login"}
-                      </Button>
-                      {isLoginLocked && (
-                        <p className="text-xs text-destructive flex items-center gap-1 justify-center">
-                          <Timer className="w-3 h-3" /> Too many failed attempts. Please wait.
-                        </p>
-                      )}
-                      
-                      {passkeySupported && (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          onClick={handlePasskeySignIn}
-                          disabled={passkeyLoading || loading}
-                          className="w-full h-11 border-[var(--r2c-line)] bg-[var(--r2c-surface-2)]/50 hover:bg-[var(--r2c-surface-2)] text-[var(--r2c-ink)] gap-2"
-                        >
-                          <Fingerprint className="w-4 h-4" />
-                          {passkeyLoading ? 'Waiting for passkey…' : 'Sign in with a passkey'}
-                        </Button>
-                      )}
-                      
-                      <div className="text-center">
+                  <form onSubmit={handleSignIn} className="r2l-stack" noValidate>
+                    {GOOGLE_SIGNIN_ENABLED && (
+                      <>
+                        <button type="button" onClick={handleGoogleSignIn} disabled={loading} className="r2l-btn r2l-btn-line r2l-btn-block">
+                          <svg width="16" height="16" viewBox="0 0 48 48" aria-hidden>
+                            <path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3c-1.6 4.7-6.1 8-11.3 8-6.6 0-12-5.4-12-12s5.4-12 12-12c3 0 5.8 1.1 7.9 3l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.2-.1-2.3-.4-3.5z"/>
+                            <path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 16 19 13 24 13c3 0 5.8 1.1 7.9 3l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/>
+                            <path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.5-5.2l-6.2-5.2C29.2 35 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/>
+                            <path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.3-2.3 4.3-4.3 5.6l6.2 5.2C40.9 35.5 44 30.2 44 24c0-1.2-.1-2.3-.4-3.5z"/>
+                          </svg>
+                          Continue with Google
+                        </button>
+                        <div className="r2l-or">or</div>
+                      </>
+                    )}
+
+                    <div className="r2l-fld">
+                      <label htmlFor="email">Work email</label>
+                      <input
+                        id="email"
+                        type="email"
+                        autoComplete="username"
+                        inputMode="email"
+                        value={email}
+                        onChange={(e) => { setEmail(e.target.value); setErrors(prev => ({ ...prev, email: '' })); }}
+                        placeholder="you@company.com"
+                        className={`r2l-input ${errors.email ? 'invalid' : ''}`}
+                        aria-invalid={!!errors.email}
+                        aria-describedby={errors.email ? 'email-error' : undefined}
+                        disabled={loading}
+                        maxLength={255}
+                      />
+                      {fieldError('email')}
+                    </div>
+
+                    <div className="r2l-fld">
+                      <div className="r2l-row-between">
+                        <label htmlFor="password" className="r2l-label">Password</label>
                         <Dialog open={resetDialogOpen} onOpenChange={setResetDialogOpen}>
                           <DialogTrigger asChild>
-                            <Button variant="link" className="text-sm text-muted-foreground hover:text-primary p-0 h-auto">
-                              Forgot your password?
-                            </Button>
+                            <button type="button" className="r2l-link r2l-forgot">Forgot password?</button>
                           </DialogTrigger>
-                          <DialogContent className="r2c sm:max-w-md bg-[var(--r2c-surface)]/80 backdrop-blur-2xl border-[var(--r2c-line)] text-[var(--r2c-ink)] shadow-[0_16px_32px_-12px_rgba(20,24,31,0.5)]">
+                          <DialogContent className="r2l-dialog sm:max-w-md">
                             <DialogHeader>
-                              <DialogTitle className="flex items-center gap-2">
-                                <Mail className="w-5 h-5 text-[var(--r2c-stamp)]" />
-                                Reset Password
-                              </DialogTitle>
+                              <DialogTitle>Reset your password</DialogTitle>
                               <DialogDescription>
-                                Enter your email address and we'll send you a link to reset your password.
+                                Enter your work email and we'll send you a link to set a new password.
                               </DialogDescription>
                             </DialogHeader>
-                            <form onSubmit={handleForgotPassword} className="space-y-4">
-                              <div>
-                                <Label htmlFor="resetEmail">Email</Label>
-                                <Input
+                            <form onSubmit={handleForgotPassword} className="r2l-stack" style={{ marginTop: 6 }}>
+                              <div className="r2l-fld">
+                                <label htmlFor="resetEmail">Work email</label>
+                                <input
                                   id="resetEmail"
                                   type="email"
+                                  autoComplete="email"
                                   value={resetEmail}
                                   onChange={(e) => setResetEmail(e.target.value)}
-                                  placeholder="Enter your email"
-                                  className="h-11"
+                                  placeholder="you@company.com"
+                                  className="r2l-input"
                                   maxLength={255}
                                   required
                                 />
                               </div>
                               {isTurnstileEnabled && (
-                                <TurnstileWidget
-                                  siteKey={import.meta.env.VITE_TURNSTILE_SITE_KEY}
-                                  onSuccess={(token) => setResetTurnstileToken(token)}
-                                  onExpire={() => setResetTurnstileToken(null)}
-                                  onError={() => setResetTurnstileToken(null)}
-                                />
+                                <div className="r2l-turnstile">
+                                  <TurnstileWidget
+                                    siteKey={import.meta.env.VITE_TURNSTILE_SITE_KEY}
+                                    theme="light"
+                                    onSuccess={(token) => setResetTurnstileToken(token)}
+                                    onExpire={() => setResetTurnstileToken(null)}
+                                    onError={() => setResetTurnstileToken(null)}
+                                  />
+                                </div>
                               )}
-                              <div className="flex gap-2">
-                                <Button 
-                                  type="button" 
-                                  variant="outline" 
-                                  className="flex-1 border-[var(--r2c-line)] hover:bg-[var(--r2c-surface-2)] text-[var(--r2c-ink)]"
-                                  onClick={() => setResetDialogOpen(false)}
-                                >
+                              <div className="r2l-dialog-actions">
+                                <button type="button" className="r2l-btn r2l-btn-line" onClick={() => setResetDialogOpen(false)}>
                                   Cancel
-                                </Button>
-                              <Button type="submit" className="flex-1 bg-[var(--r2c-stamp)] hover:bg-[var(--r2c-stamp-deep)] text-white" disabled={resetLoading || isResetCooling || (isTurnstileEnabled && !resetTurnstileToken)}>
-                                   {isResetCooling ? `Wait ${Math.ceil(resetCooldownRemaining / 1000)}s` : resetLoading ? "Sending..." : "Send Reset Link"}
-                                </Button>
+                                </button>
+                                <button
+                                  type="submit"
+                                  className="r2l-btn r2l-btn-ink"
+                                  disabled={resetLoading || isResetCooling || (isTurnstileEnabled && !resetTurnstileToken)}
+                                >
+                                  {isResetCooling ? `Wait ${Math.ceil(resetCooldownRemaining / 1000)}s` : resetLoading ? 'Sending…' : 'Send reset link'}
+                                </button>
                               </div>
                             </form>
                           </DialogContent>
                         </Dialog>
                       </div>
-                    </form>
-                  ) : (
-                    <div className="space-y-6 animate-in fade-in slide-in-from-right-4 duration-300">
-                      <div className="text-center">
-                        <div className="w-16 h-16 mx-auto mb-4 bg-primary/10 rounded-full flex items-center justify-center">
-                          {useRecoveryCode ? (
-                            <KeyRound className="w-8 h-8 text-primary" />
-                          ) : (
-                            <Shield className="w-8 h-8 text-primary" />
-                          )}
-                        </div>
-                        <h3 className="text-lg font-semibold text-foreground">
-                          {useRecoveryCode ? 'Use Recovery Code' : 'Two-Factor Authentication'}
-                        </h3>
-                        <p className="text-sm text-muted-foreground mt-1">
-                          {useRecoveryCode 
-                            ? 'Enter one of your saved recovery codes'
-                            : 'Enter the 6-digit code from your authenticator app'
-                          }
-                        </p>
-                      </div>
-
-                      <form onSubmit={handleMFAVerify} className="space-y-4">
-                        {mfaError && (
-                          <Alert variant="destructive">
-                            <AlertCircle className="h-4 w-4" />
-                            <AlertDescription>{mfaError}</AlertDescription>
-                          </Alert>
-                        )}
-                        
-                        <Input
-                          type="text"
-                          inputMode={useRecoveryCode ? 'text' : 'numeric'}
-                          pattern={useRecoveryCode ? undefined : '[0-9]*'}
-                          maxLength={useRecoveryCode ? 20 : 6}
-                          value={mfaCode}
-                          onChange={(e) => setMfaCode(
-                            useRecoveryCode 
-                              ? e.target.value.toUpperCase() 
-                              : e.target.value.replace(/\D/g, '')
-                          )}
-                          placeholder={useRecoveryCode ? 'XXXX-XXXX' : '000000'}
-                          className={`text-center h-14 font-mono ${
-                            useRecoveryCode ? 'text-lg tracking-wider' : 'text-2xl tracking-[0.4em]'
-                          }`}
-                          autoFocus
-                          disabled={mfaLoading}
-                        />
-                        
-                        <Button 
-                          type="submit" 
-                          className="w-full h-11 font-semibold bg-[var(--r2c-stamp)] hover:bg-[var(--r2c-stamp-deep)] text-white" 
-                          disabled={mfaLoading || isMfaLocked || (useRecoveryCode ? !mfaCode.trim() : mfaCode.length !== 6)}
-                        >
-                          {isMfaLocked 
-                            ? `Locked (${Math.ceil(mfaCooldownRemaining / 1000)}s)` 
-                            : mfaLoading ? "Verifying..." : "Verify"}
-                        </Button>
-                        
-                        <div className="relative">
-                          <div className="absolute inset-0 flex items-center">
-                            <span className="w-full border-t" />
-                          </div>
-                          <div className="relative flex justify-center text-xs uppercase">
-                            <span className="bg-card px-2 text-muted-foreground">or</span>
-                          </div>
-                        </div>
-                        
-                        <Button 
-                          type="button"
-                          variant="outline" 
-                          onClick={() => {
-                            setUseRecoveryCode(!useRecoveryCode);
-                            setMfaCode('');
-                            setMfaError(null);
-                          }} 
-                          className="w-full"
-                        >
-                          <KeyRound className="w-4 h-4 mr-2" />
-                          {useRecoveryCode ? 'Use authenticator app' : 'Lost access? Use recovery code'}
-                        </Button>
-                        
-                        <Button 
-                          type="button"
-                          variant="ghost" 
-                          onClick={handleCancelMFA} 
-                          className="w-full text-muted-foreground"
-                        >
-                          Cancel & Sign Out
-                        </Button>
-                      </form>
-                    </div>
-                  )}
-                </TabsContent>
-                
-                {SIGNUP_ENABLED && (
-                <TabsContent value="signup" className="mt-0">
-                  <form onSubmit={handleSignUp} className="space-y-4">
-                    <div className="space-y-2">
-                      <Label htmlFor="fullName" className="text-foreground">Full Name</Label>
-                      <Input
-                        id="fullName"
-                        type="text"
-                        value={fullName}
-                        onChange={(e) => { setFullName(e.target.value); setErrors(prev => ({ ...prev, fullName: '' })); }}
-                        placeholder="Enter your full name"
-                        className={`h-11 ${errors.fullName ? 'border-destructive focus-visible:ring-destructive' : ''}`}
-                        disabled={loading}
-                        maxLength={100}
-                      />
-                      {errors.fullName && (
-                        <p className="text-xs text-destructive flex items-center gap-1">
-                          <AlertCircle className="w-3 h-3" /> {errors.fullName}
-                        </p>
-                      )}
-                    </div>
-                    
-                    <div className="space-y-2">
-                      <Label htmlFor="companyName" className="text-foreground">Company Name <span className="text-muted-foreground">(Optional)</span></Label>
-                      <Input
-                        id="companyName"
-                        type="text"
-                        value={companyName}
-                        onChange={(e) => setCompanyName(e.target.value)}
-                        placeholder="Enter your company name"
-                        className="h-11"
-                        disabled={loading}
-                        maxLength={100}
-                      />
-                    </div>
-                    
-                    <div className="space-y-2">
-                      <Label htmlFor="signupEmail" className="text-foreground">Email</Label>
-                      <Input
-                        id="signupEmail"
-                        type="email"
-                        value={email}
-                        onChange={(e) => { setEmail(e.target.value); setErrors(prev => ({ ...prev, email: '' })); }}
-                        placeholder="Enter your email"
-                        className={`h-11 ${errors.email ? 'border-destructive focus-visible:ring-destructive' : ''}`}
-                        disabled={loading}
-                      />
-                      {errors.email && (
-                        <p className="text-xs text-destructive flex items-center gap-1">
-                          <AlertCircle className="w-3 h-3" /> {errors.email}
-                        </p>
-                      )}
-                    </div>
-                    
-                    <div className="space-y-2">
-                      <Label htmlFor="signupPassword" className="text-foreground">Password</Label>
-                      <div className="relative">
-                        <Input
-                          id="signupPassword"
+                      <div className="r2l-input-wrap">
+                        <input
+                          id="password"
                           type={showPassword ? 'text' : 'password'}
+                          autoComplete="current-password"
                           value={password}
                           onChange={(e) => { setPassword(e.target.value); setErrors(prev => ({ ...prev, password: '' })); }}
-                          placeholder="Create a password"
-                          className={`h-11 pr-10 ${errors.password ? 'border-destructive focus-visible:ring-destructive' : ''}`}
+                          placeholder="Your password"
+                          className={`r2l-input ${errors.password ? 'invalid' : ''}`}
+                          aria-invalid={!!errors.password}
+                          aria-describedby={errors.password ? 'password-error' : undefined}
+                          disabled={loading}
+                          maxLength={128}
+                        />
+                        <button
+                          type="button"
+                          className="r2l-eye"
+                          onClick={() => setShowPassword(!showPassword)}
+                          aria-label={showPassword ? 'Hide password' : 'Show password'}
+                          aria-pressed={showPassword}
+                        >
+                          {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                        </button>
+                      </div>
+                      {fieldError('password')}
+                    </div>
+
+                    {isTurnstileEnabled && (
+                      <div className="r2l-turnstile">
+                        <TurnstileWidget
+                          ref={turnstileRef}
+                          siteKey={import.meta.env.VITE_TURNSTILE_SITE_KEY || ''}
+                          theme="light"
+                          onSuccess={(token) => setTurnstileToken(token)}
+                          onExpire={() => setTurnstileToken(null)}
+                          onError={() => setTurnstileToken(null)}
+                        />
+                      </div>
+                    )}
+
+                    <button
+                      type="submit"
+                      className="r2l-btn r2l-btn-ink r2l-btn-block"
+                      disabled={loading || isLoginLocked || (isTurnstileEnabled && !turnstileToken)}
+                    >
+                      {isLoginLocked
+                        ? `Locked (${Math.ceil(loginCooldownRemaining / 1000)}s)`
+                        : loading ? 'Signing in…' : <>Sign in <span className="arr" aria-hidden>→</span></>}
+                    </button>
+                    {isLoginLocked && (
+                      <p className="r2l-err" style={{ justifyContent: 'center' }} role="status">
+                        <Timer className="h-3.5 w-3.5" aria-hidden /> Too many failed attempts. Please wait.
+                      </p>
+                    )}
+
+                    {PASSKEY_SIGNIN_ENABLED && passkeySupported && (
+                      <button
+                        type="button"
+                        onClick={handlePasskeySignIn}
+                        disabled={passkeyLoading || loading}
+                        className="r2l-btn r2l-btn-line r2l-btn-block"
+                      >
+                        <Fingerprint className="h-4 w-4" aria-hidden />
+                        {passkeyLoading ? 'Waiting for passkey…' : 'Sign in with a passkey'}
+                      </button>
+                    )}
+
+                    <p className="r2l-consent">
+                      By continuing, you agree to TraceR2C's <a href="/terms">Terms</a> and{' '}
+                      <a href="/privacy">Privacy Policy</a>, and to receive periodic emails with updates.
+                    </p>
+                  </form>
+                </div>
+              ) : (
+                <div key="mfa" className="r2l-in">
+                  <span className="r2l-new"><b><Shield className="h-3 w-3" aria-hidden /> Step 2 of 2</b>Two-factor check</span>
+                  <div className="r2l-mfa-ico" aria-hidden>
+                    {useRecoveryCode ? <KeyRound className="h-5 w-5" /> : <ShieldCheck className="h-5 w-5" />}
+                  </div>
+                  <h1 style={{ marginTop: 16 }}>{useRecoveryCode ? 'Use a recovery code' : 'Confirm it’s you'}</h1>
+                  <p className="r2l-sheet-sub">
+                    {useRecoveryCode
+                      ? 'Enter one of the recovery codes you saved when you set up two-factor.'
+                      : 'Enter the 6-digit code from your authenticator app.'}
+                  </p>
+
+                  <form onSubmit={handleMFAVerify} className="r2l-stack">
+                    {mfaError && (
+                      <div className="r2l-alert" role="alert">
+                        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+                        <span>{mfaError}</span>
+                      </div>
+                    )}
+
+                    <div className="r2l-fld">
+                      <label htmlFor="mfaCode">{useRecoveryCode ? 'Recovery code' : 'Authentication code'}</label>
+                      <input
+                        id="mfaCode"
+                        type="text"
+                        autoComplete="one-time-code"
+                        inputMode={useRecoveryCode ? 'text' : 'numeric'}
+                        pattern={useRecoveryCode ? undefined : '[0-9]*'}
+                        maxLength={useRecoveryCode ? 20 : 6}
+                        value={mfaCode}
+                        onChange={(e) => setMfaCode(
+                          useRecoveryCode
+                            ? e.target.value.toUpperCase()
+                            : e.target.value.replace(/\D/g, '')
+                        )}
+                        placeholder={useRecoveryCode ? 'XXXX-XXXX' : '000000'}
+                        className={`r2l-input r2l-code ${useRecoveryCode ? 'recovery' : ''}`}
+                        autoFocus
+                        disabled={mfaLoading}
+                      />
+                    </div>
+
+                    <button
+                      type="submit"
+                      className="r2l-btn r2l-btn-ink r2l-btn-block"
+                      disabled={mfaLoading || isMfaLocked || (useRecoveryCode ? !mfaCode.trim() : mfaCode.length !== 6)}
+                    >
+                      {isMfaLocked
+                        ? `Locked (${Math.ceil(mfaCooldownRemaining / 1000)}s)`
+                        : mfaLoading ? 'Verifying…' : <>Verify <span className="arr" aria-hidden>→</span></>}
+                    </button>
+
+                    <button
+                      type="button"
+                      className="r2l-btn r2l-btn-line r2l-btn-block"
+                      onClick={() => {
+                        setUseRecoveryCode(!useRecoveryCode);
+                        setMfaCode('');
+                        setMfaError(null);
+                      }}
+                    >
+                      <KeyRound className="h-4 w-4" aria-hidden />
+                      {useRecoveryCode ? 'Use authenticator app' : 'Lost access? Use a recovery code'}
+                    </button>
+
+                    <button type="button" className="r2l-btn r2l-btn-ghost r2l-btn-block" onClick={handleCancelMFA}>
+                      Cancel and sign out
+                    </button>
+                  </form>
+                </div>
+              )}
+            </TabsContent>
+
+            {SIGNUP_ENABLED && (
+              <TabsContent value="signup" className="mt-0 focus-visible:ring-0 focus-visible:ring-offset-0">
+                <div key="signup" className="r2l-in">
+                  <h1>Create an account</h1>
+                  <p className="r2l-sheet-sub">
+                    Already have one?{' '}
+                    <button type="button" className="r2l-link" onClick={() => setActiveTab('login')}>Sign in</button>
+                  </p>
+
+                  <form onSubmit={handleSignUp} className="r2l-stack" noValidate>
+                    <div className="r2l-fld">
+                      <label htmlFor="fullName">Full name</label>
+                      <input
+                        id="fullName"
+                        type="text"
+                        autoComplete="name"
+                        value={fullName}
+                        onChange={(e) => { setFullName(e.target.value); setErrors(prev => ({ ...prev, fullName: '' })); }}
+                        className={`r2l-input ${errors.fullName ? 'invalid' : ''}`}
+                        aria-invalid={!!errors.fullName}
+                        disabled={loading}
+                        maxLength={100}
+                      />
+                      {fieldError('fullName')}
+                    </div>
+
+                    <div className="r2l-fld">
+                      <label htmlFor="companyName">Company name <em>(optional)</em></label>
+                      <input
+                        id="companyName"
+                        type="text"
+                        autoComplete="organization"
+                        value={companyName}
+                        onChange={(e) => setCompanyName(e.target.value)}
+                        className="r2l-input"
+                        disabled={loading}
+                        maxLength={100}
+                      />
+                    </div>
+
+                    <div className="r2l-fld">
+                      <label htmlFor="signupEmail">Work email</label>
+                      <input
+                        id="signupEmail"
+                        type="email"
+                        autoComplete="email"
+                        value={email}
+                        onChange={(e) => { setEmail(e.target.value); setErrors(prev => ({ ...prev, email: '' })); }}
+                        placeholder="you@company.com"
+                        className={`r2l-input ${errors.email ? 'invalid' : ''}`}
+                        aria-invalid={!!errors.email}
+                        disabled={loading}
+                      />
+                      {fieldError('email')}
+                    </div>
+
+                    <div className="r2l-fld">
+                      <label htmlFor="signupPassword">Password</label>
+                      <div className="r2l-input-wrap">
+                        <input
+                          id="signupPassword"
+                          type={showPassword ? 'text' : 'password'}
+                          autoComplete="new-password"
+                          value={password}
+                          onChange={(e) => { setPassword(e.target.value); setErrors(prev => ({ ...prev, password: '' })); }}
+                          className={`r2l-input ${errors.password ? 'invalid' : ''}`}
+                          aria-invalid={!!errors.password}
                           disabled={loading}
                         />
                         <button
                           type="button"
+                          className="r2l-eye"
                           onClick={() => setShowPassword(!showPassword)}
-                          className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
+                          aria-label={showPassword ? 'Hide password' : 'Show password'}
+                          aria-pressed={showPassword}
                         >
-                          {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                         </button>
                       </div>
-                      
-                      {/* Password Strength Indicator */}
                       {password && (
-                        <div className="space-y-2">
-                          <div className="flex items-center gap-2">
-                            <div className="flex-1 h-1.5 bg-muted rounded-full overflow-hidden">
-                              <div 
-                                className={`h-full ${passwordStrength.color} transition-all duration-300`}
-                                style={{ width: passwordStrength.width }}
+                        <>
+                          <div className="r2l-row-between">
+                            <div className="r2l-strength" style={{ flex: 1 }}>
+                              <i
+                                style={{
+                                  width: passwordStrength.width,
+                                  background: passwordStrength.label === 'Weak' ? 'var(--red)' : passwordStrength.label === 'Medium' ? 'var(--amber)' : 'var(--green)',
+                                }}
                               />
                             </div>
-                            <span className={`text-xs font-medium ${
-                              passwordStrength.label === 'Weak' ? 'text-destructive' :
-                              passwordStrength.label === 'Medium' ? 'text-yellow-600' : 'text-green-600'
-                            }`}>
-                              {passwordStrength.label}
-                            </span>
+                            <span className="r2l-mono" style={{ color: 'var(--muted)' }}>{passwordStrength.label}</span>
                           </div>
-                          
-                          <div className="grid grid-cols-2 gap-1">
-                            {passwordRequirements.map((req, i) => (
-                              <div key={i} className="flex items-center gap-1.5 text-xs">
-                                {req.met ? (
-                                  <Check className="w-3 h-3 text-green-600" />
-                                ) : (
-                                  <X className="w-3 h-3 text-muted-foreground" />
-                                )}
-                                <span className={req.met ? 'text-green-600' : 'text-muted-foreground'}>
-                                  {req.label}
-                                </span>
-                              </div>
+                          <div className="r2l-reqs">
+                            {passwordRequirements.map((req) => (
+                              <span key={req.label} className={req.met ? 'met' : ''}>
+                                {req.met ? <Check className="h-3 w-3" aria-hidden /> : <X className="h-3 w-3" aria-hidden />}
+                                {req.label}
+                              </span>
                             ))}
                           </div>
-                        </div>
+                        </>
                       )}
-                      
-                      {errors.password && (
-                        <p className="text-xs text-destructive flex items-center gap-1">
-                          <AlertCircle className="w-3 h-3" /> {errors.password}
-                        </p>
-                      )}
+                      {fieldError('password')}
                     </div>
-                    
-                    <div className="space-y-3">
-                      <Label className="text-foreground">Select your role(s)</Label>
-                      <div className="grid grid-cols-2 gap-3">
-                        <button 
-                          type="button"
-                          onClick={() => toggleRole('buyer')}
-                          disabled={loading}
-                          className={`p-3 rounded-lg border-2 text-left transition-all ${
-                            selectedRoles.includes('buyer') 
-                              ? 'border-primary bg-primary/5' 
-                              : 'border-border hover:border-primary/50'
-                          } ${loading ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
-                        >
-                          <div className="flex items-center gap-2">
-                            <div className={`w-4 h-4 rounded border-2 flex items-center justify-center transition-colors ${
-                              selectedRoles.includes('buyer') 
-                                ? 'bg-primary border-primary' 
-                                : 'border-muted-foreground'
-                            }`}>
-                              {selectedRoles.includes('buyer') && <Check className="w-3 h-3 text-primary-foreground" />}
-                            </div>
-                            <ShoppingCart className="w-4 h-4 text-primary" />
-                          </div>
-                          <p className="text-sm font-medium mt-2 text-foreground">Buyer</p>
-                          <p className="text-xs text-muted-foreground">Request documents</p>
+
+                    <div className="r2l-fld">
+                      <span className="r2l-label">Your role</span>
+                      <div className="r2l-tiles">
+                        <button type="button" className="r2l-tile" aria-pressed={selectedRoles.includes('buyer')} onClick={() => toggleRole('buyer')} disabled={loading}>
+                          <ShoppingCart className="h-4 w-4" aria-hidden />
+                          <b>Buyer</b>
+                          <small>Request documents</small>
                         </button>
-                        
-                        <button 
-                          type="button"
-                          onClick={() => toggleRole('supplier')}
-                          disabled={loading}
-                          className={`p-3 rounded-lg border-2 text-left transition-all ${
-                            selectedRoles.includes('supplier') 
-                              ? 'border-primary bg-primary/5' 
-                              : 'border-border hover:border-primary/50'
-                          } ${loading ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
-                        >
-                          <div className="flex items-center gap-2">
-                            <div className={`w-4 h-4 rounded border-2 flex items-center justify-center transition-colors ${
-                              selectedRoles.includes('supplier') 
-                                ? 'bg-primary border-primary' 
-                                : 'border-muted-foreground'
-                            }`}>
-                              {selectedRoles.includes('supplier') && <Check className="w-3 h-3 text-primary-foreground" />}
-                            </div>
-                            <Building2 className="w-4 h-4 text-primary" />
-                          </div>
-                          <p className="text-sm font-medium mt-2 text-foreground">Supplier</p>
-                          <p className="text-xs text-muted-foreground">Provide documents</p>
+                        <button type="button" className="r2l-tile" aria-pressed={selectedRoles.includes('supplier')} onClick={() => toggleRole('supplier')} disabled={loading}>
+                          <Building2 className="h-4 w-4" aria-hidden />
+                          <b>Supplier</b>
+                          <small>Provide documents</small>
                         </button>
                       </div>
-                      {errors.roles && (
-                        <p className="text-xs text-destructive flex items-center gap-1">
-                          <AlertCircle className="w-3 h-3" /> {errors.roles}
-                        </p>
-                      )}
+                      {fieldError('roles')}
                     </div>
-                    
-                    {/* Turnstile Widget - only show when enabled */}
+
                     {isTurnstileEnabled && (
-                      <TurnstileWidget
-                        ref={turnstileRef}
-                        siteKey={import.meta.env.VITE_TURNSTILE_SITE_KEY || ''}
-                        onSuccess={(token) => setTurnstileToken(token)}
-                        onExpire={() => setTurnstileToken(null)}
-                        onError={() => setTurnstileToken(null)}
-                      />
+                      <div className="r2l-turnstile">
+                        <TurnstileWidget
+                          ref={turnstileRef}
+                          siteKey={import.meta.env.VITE_TURNSTILE_SITE_KEY || ''}
+                          theme="light"
+                          onSuccess={(token) => setTurnstileToken(token)}
+                          onExpire={() => setTurnstileToken(null)}
+                          onError={() => setTurnstileToken(null)}
+                        />
+                      </div>
                     )}
-                    
-                    <Button 
-                      type="submit" 
-                      className="r2c-glass-btn w-full h-11 text-slate-900 dark:text-white hover:text-slate-900 dark:hover:text-white" 
+
+                    <button
+                      type="submit"
+                      className="r2l-btn r2l-btn-ink r2l-btn-block"
                       disabled={loading || isSignupCooling || selectedRoles.length === 0 || (isTurnstileEnabled && !turnstileToken)}
                     >
-                      {isSignupCooling 
-                        ? `Please wait (${Math.ceil(signupCooldownRemaining / 1000)}s)` 
-                        : loading ? "Creating Account..." : "Create Account"}
-                    </Button>
+                      {isSignupCooling
+                        ? `Please wait (${Math.ceil(signupCooldownRemaining / 1000)}s)`
+                        : loading ? 'Creating account…' : <>Create account <span className="arr" aria-hidden>→</span></>}
+                    </button>
                   </form>
-                </TabsContent>
-                )}
-              </Tabs>
+                </div>
+              </TabsContent>
+            )}
+          </Tabs>
 
-              {/* Sign-in / Sign-up toggle line (matches reference) */}
-              {SIGNUP_ENABLED && authStep === 'credentials' && (
-                <p className="text-center text-sm text-white/55 mt-5">
-                  {activeTab === 'login' ? (
-                    <>Don't have an account?{' '}
-                      <button type="button" onClick={() => setActiveTab('signup')} className="text-[#2fbf8f] hover:text-[#5fd4ab] font-medium">Sign up</button>
-                    </>
-                  ) : (
-                    <>Already have an account?{' '}
-                      <button type="button" onClick={() => setActiveTab('login')} className="text-[#2fbf8f] hover:text-[#5fd4ab] font-medium">Sign in</button>
-                    </>
-                  )}
-                </p>
-              )}
-
-              {/* Enterprise access note — shown when self-serve sign up is off.
-                  Framed as invitation-only rather than "you can't sign up". */}
-              {!SIGNUP_ENABLED && authStep === 'credentials' && (
-                <p className="text-center text-[13px] leading-relaxed text-white/45 mt-6">
-                  New to TraceR2C? Access is granted by invitation.
-                  <br className="hidden sm:block" />
-                  <a
-                    href="https://tracer2c.com"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-[#2fbf8f] hover:text-[#5fd4ab] font-medium underline-offset-4 hover:underline"
-                  >
-                    Book a demo
-                  </a>{' '}
-                  to get your team onboarded.
-                </p>
-              )}
-            </div>
-          </div>
         </div>
 
+        <footer className="r2l-foot">
+          <span className="r2l-foot-copy">© {year} TraceR2C</span>
+          <nav aria-label="Legal">
+            <a href="/terms">Terms</a>
+            <a href="/privacy">Privacy</a>
+            <a href={`${SITE}/security/`}>Security</a>
+            {!SIGNUP_ENABLED && <a className="r2l-foot-demo" href={`${SITE}/demo/`}>Book a demo</a>}
+          </nav>
+        </footer>
+      </main>
 
-      {/* Legal footer below the card */}
-      <p className="text-center text-xs text-white/45 mt-6 max-w-md leading-relaxed">
-        By continuing, you agree to TraceR2C's{' '}
-        <a href="/terms" className="underline hover:text-white/70">Terms of Service</a>{' '}and{' '}
-        <a href="/privacy" className="underline hover:text-white/70">Privacy Policy</a>,
-        <br />
-        and to receive periodic emails with updates.
-      </p>
-
-      {/* Floating Help Button for unauthenticated users.
-          The login page renders on plain black without the `--r2c-*` theme vars,
-          so we pass an explicit bright-teal style — otherwise the button's
-          default `bg-[var(--r2c-stamp)]` resolves to transparent and vanishes. */}
+      {/* Floating help button for signed-out visitors, in the site's ink */}
       <HelpButton
         source="login_page"
-        className="bg-[#0d9e8a] hover:bg-[#0a7a6b] text-white ring-1 ring-white/15 shadow-[0_10px_30px_-8px_rgba(13,158,138,0.6)]"
+        className="bg-[#0c1f1c] hover:bg-[#087765] text-white ring-1 ring-black/5 shadow-[0_14px_34px_-10px_rgba(12,31,28,0.6)]"
         user={{
           email: email || undefined,
           name: fullName || undefined,
@@ -1205,7 +1094,6 @@ const AuthPage = () => {
         }}
       />
     </div>
-
   );
 };
 

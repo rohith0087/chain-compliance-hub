@@ -135,3 +135,66 @@ export async function streamFirstCompletion(
 
   return { kind: 'content', readable, whenDone };
 }
+
+// Streams one step of the agent loop after tools have run. With
+// toolChoice 'auto' the model may ask for more tools (returned silently in
+// the callOpenAI() shape, so the loop can run them) or write the answer, in
+// which case each text chunk goes to onDelta as it arrives. With 'none' it
+// always writes the answer. Text is only relayed once the first informative
+// delta shows it is an answer, so a tool-calling step never leaks prose.
+export async function streamAgentCompletion(
+  apiKey: string,
+  messages: unknown[],
+  tools: unknown[],
+  onDelta: (text: string) => void,
+  toolChoice: 'auto' | 'none' = 'none',
+): Promise<OpenAIMessage> {
+  const response = await fetch('https://api.openai.com/v1/chat/completions', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'gpt-4o-mini', messages, tools, tool_choice: toolChoice, temperature: 0.7, stream: true }),
+  });
+  if (!response.ok || !response.body) {
+    const errorText = await response.text().catch(() => '');
+    throw new Error(`OpenAI API error: ${response.status} - ${errorText}`);
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let content = '';
+  const toolCalls: OpenAIToolCall[] = [];
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let newlineIndex: number;
+    while ((newlineIndex = buffer.indexOf('\n')) !== -1) {
+      const line = buffer.slice(0, newlineIndex).trim();
+      buffer = buffer.slice(newlineIndex + 1);
+      if (!line.startsWith('data:')) continue;
+      const payload = line.slice(5).trim();
+      if (!payload || payload === '[DONE]') continue;
+      try {
+        const delta = JSON.parse(payload).choices?.[0]?.delta as OpenAIDelta | undefined;
+        if (!delta) continue;
+        for (const tc of delta.tool_calls || []) {
+          const index = tc.index ?? 0;
+          if (!toolCalls[index]) toolCalls[index] = { id: tc.id || '', type: 'function', function: { name: '', arguments: '' } };
+          if (tc.id) toolCalls[index].id = tc.id;
+          if (tc.function?.name) toolCalls[index].function.name += tc.function.name;
+          if (tc.function?.arguments) toolCalls[index].function.arguments += tc.function.arguments;
+        }
+        if (typeof delta.content === 'string' && delta.content.length > 0) {
+          content += delta.content;
+          if (toolCalls.length === 0) onDelta(delta.content);
+        }
+      } catch {
+        // Partial frame; OpenAI occasionally splits frames across reads.
+      }
+    }
+  }
+  const calls = toolCalls.filter(Boolean);
+  return calls.length
+    ? { role: 'assistant', content: content || null, tool_calls: calls }
+    : { role: 'assistant', content };
+}

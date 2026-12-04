@@ -1,34 +1,39 @@
 // src/pages/ChatPage.tsx
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import logger from '@/utils/logger';
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { Sheet, SheetContent } from "@/components/ui/sheet";
+import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/useAuth";
 import { supabase } from "@/integrations/supabase/client";
 import { publicEnvironment } from "@/config/env";
 import MarkdownMessage from "@/components/chat/MarkdownMessage";
-import ThinkingIndicator from "@/components/chat/ThinkingIndicator";
 import ComplianceVisualizer from "@/components/chat/ComplianceVisualizer";
 import DailyInsightsPanel from "@/components/chat/DailyInsightsPanel";
 import ActionExecutor from "@/components/chat/ActionExecutor";
 import ChatDocumentViewer from "@/components/chat/ChatDocumentViewer";
-import ResponseActionButtons from "@/components/chat/ResponseActionButtons";
 import ShareDialog from "@/components/chat/ShareDialog";
 import { CodeVisualizationRenderer } from "@/components/chat/CodeVisualizationRenderer";
 import AdvancedComplianceInsightsDashboard from "@/components/chat/AdvancedComplianceInsightsDashboard";
-import { useWorkspaceProfile } from "@/hooks/useWorkspaceProfile";
 import ComplianceEmailComposer from "@/components/chat/ComplianceEmailComposer";
 import { StructuredResponseRenderer, hasStructuredContent } from "@/components/chat/structured";
+import { topHelpArticles } from "@/components/help/helpRetrieval";
+import { useWorkspaceProfile } from "@/hooks/useWorkspaceProfile";
+import { CiteProvider, CitedMarkdown, SourcesRow } from "@/components/chat/compass/Cite";
+import ThinkingSteps from "@/components/chat/compass/ThinkingSteps";
+import Composer from "@/components/chat/compass/Composer";
+import EmptyState from "@/components/chat/compass/EmptyState";
+import { suggestFollowups } from "@/components/chat/compass/followups";
+import { possessive, stripCitations } from "@/components/chat/compass/citations";
+import Visuals from "@/components/chat/compass/Visuals";
+import { ActionBar, ConfirmBar, EmailDraftCard, RequestCreatedCard } from "@/components/chat/compass/Actions";
+import type { ChatAction, ChatConfirm, ChatSource, ChatStep, ChatVisual, CompassMeta } from "@/components/chat/compass/types";
+import "@/components/chat/compass/compass.css";
 import {
   MessageSquare,
-  Send,
-  User,
-  Loader2,
   Plus,
   FileText,
   AlertCircle,
@@ -38,24 +43,22 @@ import {
   XCircle,
   ExternalLink,
   Sparkles,
-  Menu,
   ChevronDown,
   Building,
-  Shield,
-  RotateCcw,
   Link,
-  Mic,
-  MicOff,
   Volume2,
-  VolumeX,
   Square,
-  Search,
-  Users,
-  TrendingUp,
   Home,
   Trash2,
   AtSign,
   X,
+  Copy,
+  RotateCw,
+  Share2,
+  CornerDownRight,
+  PanelLeft,
+  SquarePen,
+  Maximize2,
 } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { format } from "date-fns";
@@ -69,7 +72,7 @@ interface Message {
   id: string;
   role: "user" | "assistant" | "system";
   content: string;
-  metadata?: any;
+  metadata?: any & CompassMeta;
   created_at: string;
 }
 
@@ -162,9 +165,35 @@ interface StructuredResponse {
   total_suppliers?: number;     // Number of suppliers
   total_documents?: number;     // Number of documents
   buyer_id?: string;            // Buyer ID for emails
+  draft_id?: string;            // One-off email draft awaiting a send
+  draft?: { to_email?: string; to_name?: string; subject?: string; body?: string; sender_name?: string; sender_company?: string };
 }
 
 type CompanyInfo = { id: string; type: "buyer" | "supplier"; industry?: string } | null;
+
+/** Final JSON payload of a turn (also the `final` event of a tool turn). */
+interface TurnPayload {
+  answer?: string;
+  session_id?: string;
+  checked?: number;
+  sources?: ChatSource[];
+  structured_response?: StructuredResponse;
+  visuals?: ChatVisual[];
+  actions?: ChatAction[];
+  confirm?: ChatConfirm;
+}
+
+/** ndjson events streamed by simple-rag-chat. */
+type StreamEvent =
+  | { type: "sources"; sources: ChatSource[] }
+  | { type: "step"; id: string; label: string; status: ChatStep["status"]; detail?: string; tool?: string }
+  | { type: "text_delta"; text: string }
+  | { type: "visuals"; visuals: ChatVisual[] }
+  | { type: "final"; payload?: TurnPayload }
+  | { type: "done"; session_id?: string; sources?: ChatSource[]; checked?: number }
+  | { type: "error"; message?: string };
+
+type AssistantMeta = CompassMeta & { structured_response?: StructuredResponse; error?: boolean; scope?: string };
 type ScopedSupplier = { id: string; name: string } | null;
 
 interface ChatPageProps {
@@ -172,43 +201,18 @@ interface ChatPageProps {
   embedded?: boolean;
   /** Pre-scope the conversation to one supplier (locks the scope chip). */
   lockedSupplier?: { id: string; name: string };
+  /** "panel": the docked side panel (compact header, close / expand). */
+  variant?: "page" | "panel";
+  /** What the user is looking at behind the panel, e.g. "Suppliers". */
+  pageContext?: string;
+  onClose?: () => void;
 }
+
+const DOCK_SESSION_KEY = "compass_dock_session";
 
 /* ------------ Helpers ------------ */
 
 const tidyTitle = (s?: string) => (s || "Untitled").replace(/_/g, " ");
-
-// Time-based greeting helper
-const getTimeOfDayGreeting = () => {
-  const hour = new Date().getHours();
-  if (hour < 12) return 'morning';
-  if (hour < 17) return 'afternoon';
-  return 'evening';
-};
-
-// Map function names to user-friendly display text
-const functionDisplayNames: Record<string, string> = {
-  'query_documents': 'Searching Documents',
-  'query_suppliers': 'Finding Suppliers',
-  'get_compliance_metrics': 'Analyzing Compliance',
-  'create_document_request': 'Creating Document Request',
-  'get_document_sets': 'Loading Document Sets',
-  'get_document_timeseries': 'Generating Timeline',
-  'get_missing_required_documents': 'Checking Missing Documents',
-  'create_requests_for_missing': 'Creating Requests',
-  'send_notification': 'Sending Notification',
-  'export_csv': 'Exporting Data',
-  'audit_trail': 'Reviewing Audit Trail',
-  'get_compliance_insights_dashboard': 'Generating Insights',
-  'generate_visualization_code': 'Building Visualization',
-  'draft_compliance_email': 'Drafting Email',
-  'find_documents_for_comparison': 'Comparing Documents',
-  'execute_document_comparison': 'Running Comparison',
-  'draft_generic_email': 'Composing Email',
-  'confirm_send_email': 'Sending Email',
-  'rag_chat': 'Processing',
-  'simple-rag-chat': 'Processing',
-};
 
 const getStatusColor = (status: string) => {
   switch (status) {
@@ -262,7 +266,8 @@ function extractImageB64(obj?: any): string | null {
 
 /* ------------ Component ------------ */
 
-const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier }) => {
+const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier, variant = "page", pageContext, onClose }) => {
+  const isPanel = variant === "panel";
   const { user, profile } = useAuth();
   const { t: wsT } = useWorkspaceProfile();
   const { toast } = useToast();
@@ -280,25 +285,31 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier })
   const [inputMessage, setInputMessage] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
-  const [dynamicQuestions, setDynamicQuestions] = useState<string[]>([]);
   const [selectedDocument, setSelectedDocument] = useState<DocumentReference | null>(null);
   const [isDocumentViewerOpen, setIsDocumentViewerOpen] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [shareDialogOpen, setShareDialogOpen] = useState(false);
   const [messageToShare, setMessageToShare] = useState<Message | null>(null);
-  const [activeFunction, setActiveFunction] = useState<string | null>(null);
-  
+  // In-flight request, so the composer's stop button can cancel it.
+  const abortRef = useRef<AbortController | null>(null);
+  // Messages added this visit animate in; ones loaded from history don't.
+  const freshIdsRef = useRef<Set<string>>(new Set());
+  const [companyName, setCompanyName] = useState<string | null>(null);
+
   // Voice state
   const [isRecording, setIsRecording] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [isPlayingAudio, setIsPlayingAudio] = useState(false);
   const [isGeneratingAudio, setIsGeneratingAudio] = useState(false);
+  const [audioMsgId, setAudioMsgId] = useState<string | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   
   const scrollAreaRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  // Follow the streaming answer unless the reader has scrolled up.
+  const stickRef = useRef(true);
 
   // Supplier scoping via @/ mentions (one chat bar for everything).
   const [connectedSuppliers, setConnectedSuppliers] = useState<Array<{ id: string; name: string }>>([]);
@@ -349,6 +360,8 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier })
       | null;
     const initialPrompt = state?.initialPrompt;
     const resumeSessionId = state?.sessionId;
+    // The docked panel lives on every page; route state belongs to /chat.
+    if (isPanel) return;
     if (!initialPrompt && !resumeSessionId) return;
 
     if (resumeSessionId) {
@@ -363,7 +376,26 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier })
       if (state?.autoSend) pendingAutoSendRef.current = initialPrompt;
     }
     navigate(location.pathname, { replace: true, state: null });
-  }, [location.pathname, location.state, navigate]);
+  }, [location.pathname, location.state, navigate, isPanel]);
+
+  // The panel keeps its conversation as you move around the workspace.
+  useEffect(() => {
+    if (!isPanel) return;
+    let saved: string | null = null;
+    try { saved = sessionStorage.getItem(DOCK_SESSION_KEY); } catch { /* private mode */ }
+    if (saved) {
+      setCurrentSession(saved);
+      void loadChatHistory(saved);
+    }
+  }, [isPanel]);
+
+  useEffect(() => {
+    if (!isPanel) return;
+    try {
+      if (currentSession) sessionStorage.setItem(DOCK_SESSION_KEY, currentSession);
+      else sessionStorage.removeItem(DOCK_SESSION_KEY);
+    } catch { /* private mode */ }
+  }, [isPanel, currentSession]);
 
   // Fires the parked prompt exactly once, after the session context the send
   // path depends on has loaded. The ref is cleared before sending so a
@@ -373,8 +405,7 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier })
     if (!companyInfo || !user) return;
     const prompt = pendingAutoSendRef.current;
     pendingAutoSendRef.current = null;
-    setInputMessage(prompt);
-    const t = setTimeout(() => sendMessage(), 100);
+    const t = setTimeout(() => sendMessage(prompt), 100);
     return () => clearTimeout(t);
     // sendMessage is a plain function declaration, so it is a new reference each
     // render; listing it would re-run this effect constantly. The ref guard above
@@ -385,7 +416,7 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier })
   /* ---- Effects ---- */
 
   useEffect(() => {
-    if (scrollAreaRef.current) {
+    if (scrollAreaRef.current && stickRef.current) {
       scrollAreaRef.current.scrollTop = scrollAreaRef.current.scrollHeight;
     }
   }, [messages]);
@@ -398,10 +429,11 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier })
         // Step 1: Check if user is company OWNER (buyer)
         const { data: buyer } = await supabase
           .from("buyers")
-          .select("id, industry")
+          .select("id, industry, company_name")
           .eq("profile_id", user.id)
           .maybeSingle();
         if (buyer) {
+          setCompanyName(buyer.company_name ?? null);
           setCompanyInfo({ id: buyer.id, type: "buyer", industry: buyer.industry });
           return;
         }
@@ -409,10 +441,11 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier })
         // Step 2: Check if user is company OWNER (supplier)
         const { data: supplier } = await supabase
           .from("suppliers")
-          .select("id, industry")
+          .select("id, industry, company_name")
           .eq("profile_id", user.id)
           .maybeSingle();
         if (supplier) {
+          setCompanyName(supplier.company_name ?? null);
           setCompanyInfo({ id: supplier.id, type: "supplier", industry: supplier.industry });
           return;
         }
@@ -429,21 +462,23 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier })
           if (companyUser.company_type === 'buyer') {
             const { data: teamBuyer } = await supabase
               .from("buyers")
-              .select("id, industry")
+              .select("id, industry, company_name")
               .eq("id", companyUser.company_id)
               .single();
             if (teamBuyer) {
-              setCompanyInfo({ id: teamBuyer.id, type: "buyer", industry: teamBuyer.industry });
+              setCompanyName(teamBuyer.company_name ?? null);
+          setCompanyInfo({ id: teamBuyer.id, type: "buyer", industry: teamBuyer.industry });
               return;
             }
           } else if (companyUser.company_type === 'supplier') {
             const { data: teamSupplier } = await supabase
               .from("suppliers")
-              .select("id, industry")
+              .select("id, industry, company_name")
               .eq("id", companyUser.company_id)
               .single();
             if (teamSupplier) {
-              setCompanyInfo({ id: teamSupplier.id, type: "supplier", industry: teamSupplier.industry });
+              setCompanyName(teamSupplier.company_name ?? null);
+          setCompanyInfo({ id: teamSupplier.id, type: "supplier", industry: teamSupplier.industry });
               return;
             }
           }
@@ -468,34 +503,6 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier })
       if (sessions) setChatSessions(sessions);
     })();
   }, [user, companyInfo]);
-
-  useEffect(() => {
-    if (!companyInfo) return;
-    (async () => {
-      try {
-        const { data: suppliers } = await supabase.from("suppliers").select("company_name").limit(3);
-        const { data: docTypes } = await supabase.from("document_requests").select("document_type").limit(3);
-        const { data: pending } = await supabase
-          .from("document_uploads")
-          .select("status")
-          .eq("status", "pending_review");
-        const qs: string[] = [];
-        if (suppliers?.length) qs.push(`Show me documents from ${suppliers[0].company_name}`);
-        if (docTypes?.length) qs.push(`When do our ${docTypes[0].document_type} certificates expire?`);
-        if (pending?.length) qs.push(`Show me the ${pending.length} documents pending review`);
-        qs.push("What documents need my attention today?");
-        qs.push("Find documents expiring in the next 30 days");
-        qs.push("Create a pie chart showing document counts by supplier");
-        setDynamicQuestions(qs);
-      } catch {
-        setDynamicQuestions([
-          "Show me documents from our suppliers",
-          "Which documents are pending review?",
-          "Find expired documents",
-        ]);
-      }
-    })();
-  }, [companyInfo]);
 
   /* ---- Data helpers ---- */
 
@@ -573,32 +580,65 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier })
 
   /* ---- Send Message ---- */
 
-  async function sendMessage() {
-    if (!inputMessage.trim() || !companyInfo || !user) return;
+  async function sendMessage(override?: string) {
+    const text = (override ?? inputMessage).trim();
+    if (!text || !companyInfo || !user || isLoading) return;
 
     const userMsg: Message = {
       id: `user-${Date.now()}`,
       role: "user",
-      content: inputMessage,
+      content: text,
+      metadata: scopedSupplier ? { scope: scopedSupplier.name } : undefined,
       created_at: new Date().toISOString(),
     };
-    setMessages((prev) => [...prev, userMsg]);
+    const assistantId = `assistant-${Date.now()}`;
+    const startedAt = performance.now();
+    // The first step is local, so the answer starts moving the moment you send.
+    const firstStep: ChatStep = {
+      id: "read",
+      label: scopedSupplier ? `Reading ${possessive(scopedSupplier.name)} requirements` : "Reading your workspace",
+      status: "run",
+    };
+    const assistantStub: Message = {
+      id: assistantId,
+      role: "assistant",
+      content: "",
+      metadata: { streaming: true, steps: [firstStep] } satisfies CompassMeta,
+      created_at: new Date().toISOString(),
+    };
+    freshIdsRef.current.add(userMsg.id);
+    freshIdsRef.current.add(assistantId);
+    setMessages((prev) => [...prev, userMsg, assistantStub]);
     setInputMessage("");
+    setMention({ open: false, query: "" });
     setIsLoading(true);
-    setActiveFunction('simple-rag-chat');
+
+    const patch = (fn: (m: Message) => Message) =>
+      setMessages((prev) => prev.map((m) => (m.id === assistantId ? fn(m) : m)));
+    const patchMeta = (update: (meta: AssistantMeta) => Partial<AssistantMeta>) =>
+      patch((m) => ({ ...m, metadata: { ...(m.metadata ?? {}), ...update(m.metadata ?? {}) } }));
+    const settleFirstStep = (steps: ChatStep[] = []) =>
+      steps.map((s) => (s.id === "read" && s.status === "run" ? { ...s, status: "ok" as const } : s));
+
+    const controller = new AbortController();
+    abortRef.current = controller;
 
     try {
       const { data: { session } } = await supabase.auth.getSession();
       if (!session?.access_token) throw new Error("No active session - please log in again");
 
+      let timezone = "UTC";
+      try { timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch { /* keep UTC */ }
+
       const response = await fetch(`${publicEnvironment.VITE_SUPABASE_URL}/functions/v1/simple-rag-chat`, {
         method: "POST",
+        signal: controller.signal,
         headers: {
           Authorization: `Bearer ${session.access_token}`,
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          question: userMsg.content,
+          question: text,
           buyer_id: companyInfo.id,
           session_id: currentSession,
           supplier_id: scopedSupplier?.id ?? null,
@@ -606,7 +646,11 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier })
             user_id: user.id,
             company_type: companyInfo.type,
             industry: companyInfo.industry || "General",
+            timezone,
+            ...(isPanel && pageContext ? { page: pageContext } : {}),
           },
+          // Product how-to grounding from the in-app Help Center.
+          help_context: topHelpArticles(text, 4),
           stream: true,
         }),
       });
@@ -615,21 +659,16 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier })
       const updateSessionTitle = (newSessionId: string) => {
         logger.debug('✓ Session created by edge function:', newSessionId);
         setCurrentSession(newSessionId);
-        const autoTitle = userMsg.content.length > 50
-          ? userMsg.content.substring(0, 47) + '...'
-          : userMsg.content;
+        const autoTitle = text.length > 50 ? text.substring(0, 47) + '...' : text;
         supabase.functions.invoke("chat-session-manager", {
           body: { action: 'update_title', session_id: newSessionId, title: autoTitle }
         }).catch(console.error);
+        setChatSessions((prev) => [{ id: newSessionId, session_title: autoTitle, created_at: new Date().toISOString(), updated_at: new Date().toISOString() }, ...prev.filter((s) => s.id !== newSessionId)]);
       };
 
       const contentType = response.headers.get("Content-Type") || "";
 
       if (contentType.includes("application/x-ndjson") && response.body) {
-        // Plain conversational answer -- relayed live, token by token.
-        const assistantId = `assistant-${Date.now()}`;
-        setMessages((prev) => [...prev, { id: assistantId, role: "assistant", content: "", created_at: new Date().toISOString() }]);
-
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
         let buffer = "";
@@ -639,6 +678,49 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier })
         // once complete -- raw "<COMPLIANCE_SUMMARY>" tag soup is never shown).
         let accumulatedText = "";
         let structuredDecision: "pending" | "plain" | "structured" = "pending";
+        let finalPayload: TurnPayload | null = null;
+        let doneMeta: { sources?: ChatSource[]; checked?: number } = {};
+
+        const handleEvent = (event: StreamEvent) => {
+          switch (event.type) {
+            case "sources":
+              patchMeta(() => ({ sources: event.sources as ChatSource[] }));
+              break;
+            case "step":
+              patchMeta((meta) => {
+                const steps = settleFirstStep(meta.steps);
+                const step: ChatStep = { id: event.id, label: event.label, status: event.status, detail: event.detail, tool: event.tool };
+                const i = steps.findIndex((s) => s.id === step.id);
+                return { steps: i === -1 ? [...steps, step] : steps.map((s, j) => (j === i ? step : s)) };
+              });
+              break;
+            case "text_delta":
+              accumulatedText += event.text;
+              if (structuredDecision === "pending" && accumulatedText.length >= 20) {
+                structuredDecision = accumulatedText.trimStart().startsWith("<COMPLIANCE_SUMMARY") ? "structured" : "plain";
+              }
+              if (structuredDecision === "plain") {
+                const snapshot = accumulatedText;
+                patch((m) => ({ ...m, content: snapshot, metadata: { ...(m.metadata ?? {}), steps: settleFirstStep(m.metadata?.steps) } }));
+              }
+              // structured (or still pending/short): keep buffering, don't display yet.
+              break;
+            case "visuals":
+              // Charts land as soon as the data is in, before the answer is written.
+              patchMeta(() => ({ visuals: event.visuals }));
+              break;
+            case "final":
+              finalPayload = event.payload ?? null;
+              break;
+            case "done":
+              resolvedSessionId = event.session_id || null;
+              doneMeta = { sources: event.sources, checked: event.checked };
+              break;
+            case "error":
+              patch((m) => ({ ...m, content: event.message || "Something went wrong reaching the assistant.", metadata: { ...(m.metadata ?? {}), error: true } }));
+              break;
+          }
+        };
 
         while (true) {
           const { done, value } = await reader.read();
@@ -650,70 +732,100 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier })
             buffer = buffer.slice(newlineIndex + 1);
             if (!line.trim()) continue;
             try {
-              const event = JSON.parse(line);
-              if (event.type === "text_delta") {
-                accumulatedText += event.text;
-                if (structuredDecision === "pending" && accumulatedText.length >= 20) {
-                  structuredDecision = accumulatedText.trimStart().startsWith("<COMPLIANCE_SUMMARY") ? "structured" : "plain";
-                }
-                if (structuredDecision === "plain") {
-                  setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, content: accumulatedText } : m)));
-                }
-                // structured (or still pending/short): keep buffering, don't display yet.
-              } else if (event.type === "done") {
-                resolvedSessionId = event.session_id || null;
-              } else if (event.type === "error") {
-                setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, content: event.message || "Something went wrong reaching the assistant." } : m)));
-              }
+              handleEvent(JSON.parse(line));
             } catch (parseError) {
               console.error("Failed to parse stream line", parseError);
             }
           }
         }
 
-        if (structuredDecision !== "plain" && accumulatedText) {
-          setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, content: accumulatedText } : m)));
+        const elapsedMs = Math.round(performance.now() - startedAt);
+        const payload = finalPayload as TurnPayload | null;
+        if (payload) {
+          // Tool turn: the payload carries the cleaned answer and any cards.
+          const answer = payload.answer || accumulatedText || "I wasn't able to put an answer together.";
+          patch((m) => ({
+            ...m,
+            content: answer,
+            metadata: {
+              ...(m.metadata ?? {}),
+              streaming: false,
+              elapsedMs,
+              steps: settleFirstStep(m.metadata?.steps),
+              checked: payload.checked ?? m.metadata?.checked,
+              structured_response: payload.structured_response,
+              visuals: payload.visuals ?? m.metadata?.visuals,
+              actions: payload.actions,
+              confirm: payload.confirm,
+            },
+          }));
+          if (payload.session_id && !resolvedSessionId) resolvedSessionId = payload.session_id;
+        } else {
+          const finalText = accumulatedText;
+          patch((m) => ({
+            ...m,
+            content: m.metadata?.error ? m.content : finalText || m.content,
+            metadata: {
+              ...(m.metadata ?? {}),
+              streaming: false,
+              elapsedMs,
+              steps: settleFirstStep(m.metadata?.steps),
+              checked: doneMeta.checked ?? m.metadata?.checked,
+            },
+          }));
         }
         if (resolvedSessionId && !currentSession) updateSessionTitle(resolvedSessionId);
       } else {
-        // Tool-using / structured response -- unchanged from before, delivered whole.
+        // Early-routed answers (charts, confirmations) still arrive as JSON.
         const data = await response.json();
         console.debug("[simple-rag-chat] response", data);
 
         if (data.session_id && !currentSession) updateSessionTitle(data.session_id);
-
-        const assistant: Message = {
-          id: `assistant-${Date.now()}`,
-          role: "assistant",
-          content: data?.answer || "I apologize, but I was unable to process your request.",
+        const answer = data?.answer || "I apologize, but I was unable to process your request.";
+        patch((m) => ({
+          ...m,
+          content: answer,
           metadata: {
-            structured_response: data?.structured_response || {
-              content: data?.answer || "I apologize, but I was unable to process your request.",
-            },
+            ...(m.metadata ?? {}),
+            streaming: false,
+            elapsedMs: Math.round(performance.now() - startedAt),
+            steps: settleFirstStep(m.metadata?.steps),
+            sources: data?.sources,
+            checked: data?.checked,
+            structured_response: data?.structured_response || { content: answer },
+            visuals: data?.visuals,
+            actions: data?.actions,
+            confirm: data?.confirm,
           },
-          created_at: new Date().toISOString(),
-        };
-
-        setMessages((prev) => [...prev, assistant]);
+        }));
       }
     } catch (e: any) {
-      console.error("sendMessage", e);
-      toast({
-        title: "Chat error",
-        description: e?.message || "Edge function returned a non-2xx status.",
-        variant: "destructive",
-      });
+      if (e?.name === "AbortError") {
+        patch((m) => ({
+          ...m,
+          metadata: { ...(m.metadata ?? {}), streaming: false, stopped: true, steps: (m.metadata?.steps ?? []).map((s: ChatStep) => (s.status === "run" ? { ...s, status: "warn" as const } : s)) },
+        }));
+      } else {
+        console.error("sendMessage", e);
+        patch((m) => ({
+          ...m,
+          content: m.content || "I couldn't reach the assistant just now. Please try again.",
+          metadata: { ...(m.metadata ?? {}), streaming: false, error: true, steps: (m.metadata?.steps ?? []).map((s: ChatStep) => (s.status === "run" ? { ...s, status: "warn" as const } : s)) },
+        }));
+        toast({
+          title: "Chat error",
+          description: e?.message || "Edge function returned a non-2xx status.",
+          variant: "destructive",
+        });
+      }
     } finally {
+      abortRef.current = null;
       setIsLoading(false);
-      setActiveFunction(null);
     }
   }
 
-  function handleKeyPress(e: React.KeyboardEvent<HTMLInputElement>) {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      sendMessage();
-    }
+  function stopAnswer() {
+    abortRef.current?.abort();
   }
 
   function handleViewDocument(doc: DocumentReference) {
@@ -727,8 +839,7 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier })
   }
 
   function handleRegenerate(question: string) {
-    setInputMessage(question);
-    setTimeout(() => sendMessage(), 100);
+    void sendMessage(question);
   }
 
   function handleShareMessage(message: Message) {
@@ -740,24 +851,22 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier })
   function handleEmailSupplier(entity: { id: string; name?: string; email?: string }) {
     const supplierName = entity.name || 'supplier';
     const prompt = `Draft a compliance follow-up email to ${supplierName} about their pending documents`;
-    setInputMessage(prompt);
     toast({
       title: "Drafting email...",
       description: `Preparing email for ${supplierName}`,
     });
-    setTimeout(() => sendMessage(), 100);
+    void sendMessage(prompt);
   }
 
   // Handle view details action from structured supplier grid
   function handleViewSupplierDetails(entity: { id: string; name?: string; email?: string }) {
     const supplierName = entity.name || 'supplier';
     const prompt = `Show me detailed compliance information for ${supplierName}`;
-    setInputMessage(prompt);
     toast({
       title: "Loading details...",
       description: `Fetching information for ${supplierName}`,
     });
-    setTimeout(() => sendMessage(), 100);
+    void sendMessage(prompt);
   }
 
   // Handle the four real action buttons on a compliance-card (<QUICK_ACTIONS>) response.
@@ -766,13 +875,11 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier })
     const supplierLabel = metadata.entity_name || metadata.supplier_name || 'this supplier';
 
     if (actionType === 'request_documents') {
-      setInputMessage(`Request the missing documents from ${supplierLabel}`);
-      setTimeout(() => sendMessage(), 100);
+      void sendMessage(`Request the missing documents from ${supplierLabel}`);
       return;
     }
     if (actionType === 'generate_email') {
-      setInputMessage(`Draft a compliance follow-up email to ${supplierLabel} about the missing documents`);
-      setTimeout(() => sendMessage(), 100);
+      void sendMessage(`Draft a compliance follow-up email to ${supplierLabel} about the missing documents`);
       return;
     }
     if (actionType === 'view_supplier_profile') {
@@ -984,9 +1091,9 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier })
     }
   }
 
-  async function playLastResponse() {
-    // Find last assistant message
-    const lastAssistant = [...messages].reverse().find(m => m.role === 'assistant');
+  async function playLastResponse(target?: Message) {
+    // Read the given answer, or the latest one
+    const lastAssistant = target ?? [...messages].reverse().find(m => m.role === 'assistant');
     if (!lastAssistant) {
       toast({
         title: "No response to play",
@@ -1024,7 +1131,7 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier })
     }
     
     // Clean markdown and HTML
-    textToSpeak = textToSpeak
+    textToSpeak = stripCitations(textToSpeak)
       .replace(/\*\*(.*?)\*\*/g, '$1')  // Bold
       .replace(/\*(.*?)\*/g, '$1')       // Italic
       .replace(/#{1,6}\s/g, '')          // Headers
@@ -1104,11 +1211,12 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier })
     }
   }
 
-  function handleAudioClick() {
+  function handleAudioClick(target?: Message) {
     if (isPlayingAudio) {
       stopAudio();
     } else {
-      playLastResponse();
+      setAudioMsgId(target?.id ?? null);
+      playLastResponse(target);
     }
   }
 
@@ -1179,64 +1287,23 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier })
 
         {/* Narrative / markdown - only if no structured content */}
         {!isError && (parsed.response || parsed.content) && !hasStructuredContent(parsed.response || parsed.content || '') && (
-          <MarkdownMessage>{parsed.response || parsed.content || ""}</MarkdownMessage>
+          <CitedMarkdown text={parsed.response || parsed.content || ""} />
         )}
 
         {/* Document request creation success */}
         {!isError && parsed.action === 'document_requests_created' && parsed.data && (
-          <div className="rounded-lg border border-emerald-200 bg-emerald-50 dark:bg-emerald-950/20 dark:border-emerald-800 p-4 space-y-3">
-            <div className="flex items-center gap-2">
-              <CheckCircle className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
-              <h4 className="font-semibold text-emerald-900 dark:text-emerald-100">
-                Document Requests Created Successfully
-              </h4>
-            </div>
-            <div className="text-sm text-emerald-800 dark:text-emerald-200 space-y-2">
-              <div className="grid gap-2">
-                <p className="flex items-center gap-2">
-                  <Building className="w-4 h-4" />
-                  <span>Supplier: <strong>{parsed.data.supplier_name}</strong></span>
-                </p>
-                <p className="flex items-center gap-2">
-                  <FileText className="w-4 h-4" />
-                  <span>Documents requested: <strong>{parsed.data.created_count}</strong></span>
-                </p>
-                <p className="flex items-center gap-2">
-                  <Calendar className="w-4 h-4" />
-                  <span>Due date: <strong>{format(new Date(parsed.data.due_date), "MMM dd, yyyy")}</strong></span>
-                </p>
-                <p className="flex items-center gap-2">
-                  <AlertCircle className="w-4 h-4" />
-                  <span>Priority: <strong className="uppercase">{parsed.data.priority}</strong></span>
-                </p>
-              </div>
-              {parsed.data.document_types && parsed.data.document_types.length > 0 && (
-                <div className="mt-3 pt-3 border-t border-emerald-200 dark:border-emerald-800">
-                  <p className="font-medium mb-2">Requested documents:</p>
-                  <ul className="list-disc list-inside ml-2 space-y-1">
-                    {parsed.data.document_types.map((doc: string, idx: number) => (
-                      <li key={idx}>{doc}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-              {parsed.data.failed_count > 0 && (
-                <div className="mt-3 pt-3 border-t border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-400">
-                  <p className="flex items-center gap-2 font-medium">
-                    <AlertCircle className="w-4 h-4" />
-                    {parsed.data.failed_count} request(s) failed
-                  </p>
-                  {parsed.data.errors && (
-                    <ul className="text-xs list-disc list-inside ml-6 mt-1 space-y-0.5">
-                      {parsed.data.errors.map((err: string, i: number) => (
-                        <li key={i}>{err}</li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
+          <RequestCreatedCard data={parsed.data} />
+        )}
+
+        {/* One-off email draft, waiting on a send */}
+        {!isError && parsed.type === 'email_draft' && parsed.draft && (
+          <EmailDraftCard
+            draft={parsed.draft}
+            acted={message.metadata?.acted}
+            disabled={isLoading}
+            onSend={() => actOn(message, "Yes, send it", "Yes, send it")}
+            onEdit={() => prefill("Change the email: ")}
+          />
         )}
 
         {/* Code Visualization - PRIORITY RENDERING */}
@@ -1540,8 +1607,7 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier })
                     if (label?.toLowerCase() === "retry") {
                       const lastUser = [...messages].reverse().find((m) => m.role === "user");
                       if (lastUser) {
-                        setInputMessage(lastUser.content);
-                        sendMessage();
+                        void sendMessage(lastUser.content);
                         return;
                       }
                     }
@@ -1600,21 +1666,6 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier })
     );
   };
 
-  /* ---- Quick Actions & Suggested Insights ---- */
-  
-  const quickActions = [
-    { label: "Search Suppliers", icon: Users, query: "Show me all my connected suppliers with their compliance status" },
-    { label: "Browse Documents", icon: FileText, query: "List all documents pending review" },
-    { label: "Compliance Gaps", icon: AlertCircle, query: "Which documents are expired or expiring soon?" },
-    { label: "Insights", icon: TrendingUp, query: "Give me a compliance overview and key metrics" },
-  ];
-
-  const suggestedInsights = [
-    "Suppliers with expiring certifications this quarter",
-    "Top compliance risks by document type",
-    "What needs my attention today? Show expiring documents, pending approvals, overdue requests, and the top things I should act on right now.",
-  ];
-
   async function clearAllHistory() {
     if (!user) return;
     const ok = window.confirm("Delete all chat history? This cannot be undone.");
@@ -1645,29 +1696,20 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier })
   }
 
   const handleQuickAction = (query: string) => {
-    setInputMessage(query);
-    // Auto-send after setting
-    setTimeout(() => {
-      const syntheticEvent = { key: 'Enter' } as React.KeyboardEvent<HTMLInputElement>;
-      handleKeyPress(syntheticEvent);
-    }, 100);
+    void sendMessage(query);
   };
 
-  /* ---- Scope chip + @mention picker (shared by both input bars) ---- */
+  /* ---- Scope chip + @mention picker ---- */
 
   const renderMentionDropdown = () => {
     if (!mention.open || mentionMatches.length === 0) return null;
     return (
-      <div className="absolute bottom-full left-0 mb-2 w-72 max-h-60 overflow-y-auto rounded-xl border border-border bg-popover p-1 shadow-lg z-50">
-        <div className="px-2 py-1 text-[11px] uppercase tracking-wide text-muted-foreground">Scope to a supplier</div>
+      <div className="cc-mention" role="listbox" aria-label="Focus on a supplier">
+        <span className="cc-label">Focus on a supplier</span>
         {mentionMatches.map((s) => (
-          <button
-            key={s.id}
-            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm hover:bg-accent"
-            onClick={() => pickScopedSupplier(s)}
-          >
-            <Building className="h-4 w-4 text-muted-foreground" />
-            <span className="truncate">{s.name}</span>
+          <button key={s.id} type="button" role="option" aria-selected={false} onClick={() => pickScopedSupplier(s)}>
+            <Building aria-hidden />
+            <span>{s.name}</span>
           </button>
         ))}
       </div>
@@ -1677,14 +1719,221 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier })
   const renderScopeChip = () => {
     if (!scopedSupplier) return null;
     return (
-      <div className="flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 pl-2.5 pr-1.5 py-1 text-xs font-medium text-primary shrink-0">
-        <AtSign className="h-3 w-3" />
-        <span className="max-w-[140px] truncate">{scopedSupplier.name}</span>
+      <span className="cc-scope">
+        <AtSign aria-hidden />
+        <span>{scopedSupplier.name}</span>
         {!lockedSupplier && (
-          <button className="rounded-full p-0.5 hover:bg-primary/20" onClick={() => setScopedSupplier(null)} title="Clear supplier scope">
-            <X className="h-3 w-3" />
+          <button type="button" onClick={() => setScopedSupplier(null)} aria-label="Clear supplier focus" title="Clear supplier focus">
+            <X />
           </button>
         )}
+      </span>
+    );
+  };
+
+  /* ---- Citations, copy, regenerate ---- */
+
+  // Open the record behind a citation: a document opens in the viewer,
+  // everything else jumps to its place in the workspace.
+  function openSource(src: ChatSource) {
+    const o = src.open;
+    if (!o) return;
+    if (o.type === "document") {
+      handleViewDocument({
+        id: o.id,
+        title: o.title || src.title,
+        document_type: src.snippet.split(" · ")[0] || "Document",
+        status: (src.snippet.match(/status ([a-z ]+)/i)?.[1] ?? "").trim().replace(/ /g, "_"),
+        supplier_name: src.kicker.replace(/^Document · ?/, "") || undefined,
+        file_path: o.file_path ?? undefined,
+      });
+      return;
+    }
+    if (o.type === "route") {
+      navigate(o.path);
+      return;
+    }
+    localStorage.setItem("buyerDashboard_activeTab", o.tab);
+    navigate("/dashboard");
+  }
+
+  async function copyMessage(m: Message) {
+    const node = document.querySelector(`[data-copy-id="${m.id}"]`) as HTMLElement | null;
+    let html = "";
+    let plain = "";
+    if (node) {
+      const clone = node.cloneNode(true) as HTMLElement;
+      clone.querySelectorAll(".cc-cite").forEach((el) => el.remove());
+      html = clone.innerHTML.trim();
+      plain = (clone.textContent || "").replace(/\n{3,}/g, "\n\n").trim();
+    }
+    if (!plain) plain = stripCitations(typeof m.content === "string" ? m.content : "");
+    try {
+      if (html && typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+        await navigator.clipboard.write([
+          new ClipboardItem({
+            "text/html": new Blob([html], { type: "text/html" }),
+            "text/plain": new Blob([plain], { type: "text/plain" }),
+          }),
+        ]);
+      } else {
+        await navigator.clipboard.writeText(plain);
+      }
+      toast({ title: "Copied", description: "Formatting kept, citation markers removed." });
+    } catch {
+      toast({ title: "Couldn't copy", description: "Your browser blocked clipboard access.", variant: "destructive" });
+    }
+  }
+
+  /** Runs a next-step button: asks the agent, or jumps into the workspace. */
+  function actOn(m: Message, label: string, prompt?: string, open?: ChatAction["open"]) {
+    if (open) {
+      openSource({ n: 0, kind: "record", title: label, kicker: "", snippet: "", open });
+      return;
+    }
+    if (!prompt || isLoading) return;
+    setMessages((prev) => prev.map((x) => (x.id === m.id ? { ...x, metadata: { ...(x.metadata ?? {}), acted: label } } : x)));
+    sendMessage(prompt);
+  }
+
+  function prefill(text: string) {
+    setInputMessage(text);
+    requestAnimationFrame(() => inputRef.current?.focus());
+  }
+
+  function questionBefore(m: Message): string | null {
+    const i = messages.findIndex((x) => x.id === m.id);
+    for (let j = i - 1; j >= 0; j--) if (messages[j].role === "user") return messages[j].content;
+    return null;
+  }
+
+  /* ---- Auto-scroll: follow the answer unless the reader scrolled up ---- */
+
+  useEffect(() => {
+    const el = scrollAreaRef.current;
+    if (!el) return;
+    const onScroll = () => {
+      stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => el.removeEventListener("scroll", onScroll);
+  }, []);
+
+  const lastAssistantId = [...messages].reverse().find((m) => m.role === "assistant")?.id;
+  const firstName = profile?.full_name?.trim().split(/\s+/)[0] || null;
+
+  /* ---- Message renderers ---- */
+
+  const renderAssistantBody = (m: Message) => {
+    const meta = (m.metadata ?? {}) as AssistantMeta;
+    const text = typeof m.content === "string" ? m.content : "";
+    if (meta.error) return <div className="cc-error">{text}</div>;
+    if (meta.structured_response || typeof m.content !== "string") {
+      return <div className="cc-structured">{renderStructuredMessage(m)}</div>;
+    }
+    if (!text) return meta.streaming && !meta.steps?.length ? <span className="cc-caret" aria-hidden /> : null;
+    if (hasStructuredContent(text)) {
+      return (
+        <StructuredResponseRenderer
+          content={text}
+          onEmailSupplier={handleEmailSupplier}
+          onViewSupplierDetails={handleViewSupplierDetails}
+          onQuickAction={handleStructuredQuickAction}
+        />
+      );
+    }
+    return <CitedMarkdown text={text} streaming={meta.streaming} />;
+  };
+
+  const renderAssistant = (m: Message) => {
+    const meta = (m.metadata ?? {}) as AssistantMeta;
+    const streaming = !!meta.streaming;
+    const narrative: string =
+      meta.structured_response?.content || meta.structured_response?.response || (typeof m.content === "string" ? m.content : "");
+    const showTail = !streaming && !meta.error && !meta.stopped && Boolean(narrative || meta.structured_response);
+    const isLast = m.id === lastAssistantId;
+    // Follow-up questions skip whatever the action buttons already do.
+    const hasSendAction = meta.actions?.some((a) => a.icon === "send") || !!meta.confirm;
+    const hasMailAction = meta.actions?.some((a) => a.icon === "mail") || !!meta.confirm;
+    const followups = isLast && showTail && !meta.confirm
+      ? suggestFollowups({ question: questionBefore(m) ?? undefined, steps: meta.steps, sources: meta.sources, scopedName: scopedSupplier?.name })
+          .filter((q) => !(hasSendAction && /\brequests?\b/i.test(q)) && !(hasMailAction && /\bemails?\b/i.test(q)))
+      : [];
+    const reading = audioMsgId === m.id && (isPlayingAudio || isGeneratingAudio);
+
+    return (
+      <div key={m.id} className={`cc-msg a${freshIdsRef.current.has(m.id) ? " new" : ""}`}>
+        <CiteProvider sources={meta.sources} onOpen={openSource}>
+          <div className="cc-who">
+            <span className="cc-mk" aria-hidden>
+              <img src="/brand/compliance-compass-on-dark.svg" alt="" />
+            </span>
+            Compass
+            {!streaming && m.created_at && <time dateTime={m.created_at}>{format(new Date(m.created_at), "h:mm a")}</time>}
+          </div>
+          {meta.steps?.length ? (
+            <ThinkingSteps steps={meta.steps} live={streaming} elapsedMs={meta.elapsedMs} checked={meta.checked} stopped={meta.stopped} />
+          ) : null}
+          <div className="cc-ans" data-copy-id={m.id}>
+            {renderAssistantBody(m)}
+          </div>
+          <Visuals visuals={meta.visuals} onAsk={isLoading ? undefined : (q) => sendMessage(q)} />
+          {!streaming && !meta.error && (
+            <>
+              <ConfirmBar confirm={meta.structured_response?.type === "email_draft" ? undefined : meta.confirm} acted={meta.acted} disabled={isLoading} onAnswer={(t) => actOn(m, t, t)} />
+              <ActionBar actions={meta.actions} acted={meta.acted} disabled={isLoading} onAct={(a) => actOn(m, a.label, a.prompt, a.open)} />
+            </>
+          )}
+          {meta.stopped && <p className="cc-stopped">Stopped. Ask again whenever you're ready.</p>}
+          {showTail && (
+            <div className="cc-tail">
+              <SourcesRow text={narrative} />
+              <div className="cc-tools">
+                <button type="button" className="cc-ib" onClick={() => copyMessage(m)} aria-label="Copy answer" title="Copy">
+                  <Copy />
+                </button>
+                <button
+                  type="button"
+                  className="cc-ib"
+                  onClick={() => { const q = questionBefore(m); if (q) handleRegenerate(q); }}
+                  disabled={isLoading}
+                  aria-label="Ask again"
+                  title="Ask again"
+                >
+                  <RotateCw />
+                </button>
+                <button
+                  type="button"
+                  className="cc-ib"
+                  onClick={() => handleAudioClick(m)}
+                  disabled={isGeneratingAudio && !reading}
+                  aria-label={reading ? "Stop reading" : "Read aloud"}
+                  title={reading ? "Stop reading" : "Read aloud"}
+                >
+                  {reading ? <Square /> : <Volume2 />}
+                </button>
+                <button type="button" className="cc-ib" onClick={() => handleShareMessage(m)} aria-label="Share answer" title="Share">
+                  <Share2 />
+                </button>
+                {meta.checked ? (
+                  <span>
+                    Checked against <b>{meta.checked}</b> record{meta.checked === 1 ? "" : "s"}
+                  </span>
+                ) : null}
+              </div>
+              {followups.length > 0 && (
+                <div className="cc-nexts">
+                  {followups.map((q) => (
+                    <button key={q} type="button" onClick={() => handleQuickAction(q)} disabled={isLoading}>
+                      <CornerDownRight aria-hidden />
+                      {q}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </CiteProvider>
       </div>
     );
   };
@@ -1692,404 +1941,170 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier })
   /* ---- UI ---- */
 
   return (
-    <div className={embedded ? "flex h-[calc(100vh-190px)] min-h-[460px] overflow-hidden bg-transparent" : "h-screen bg-background flex overflow-hidden"}>
-
-      {/* History Sheet (Universal - triggered by menu button) */}
+    <div className={`cc ${isPanel ? "panel h-full" : embedded ? "embedded h-[calc(100vh-190px)] min-h-[460px]" : "h-screen"}`}>
+      {/* Chat history */}
       <Sheet open={showHistory} onOpenChange={setShowHistory}>
         <SheetContent side="left" className="w-80 p-0">
-          <div className="h-full flex flex-col">
-            <div className="p-6 border-b border-border flex items-center justify-between">
-              <h2 className="font-semibold text-foreground">Chat History</h2>
-              <div className="flex items-center gap-2">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={clearAllHistory}
-                  disabled={chatSessions.length === 0}
-                  className="text-destructive hover:text-destructive"
-                >
-                  <Trash2 className="w-4 h-4 mr-1" />
-                  Clear All
+          <div className="cc-hist">
+            <div className="cc-hist-h">
+              <div>
+                <SheetTitle asChild><h2>Chat history</h2></SheetTitle>
+                <SheetDescription className="sr-only">Your recent conversations with Compliance Compass</SheetDescription>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <Button size="sm" variant="ghost" onClick={clearAllHistory} disabled={chatSessions.length === 0} className="text-destructive hover:text-destructive" title="Delete all chats">
+                  <Trash2 className="w-4 h-4" />
                 </Button>
-                <Button size="sm" variant="outline" onClick={startNewChat}>
+                <Button size="sm" variant="outline" onClick={() => { void startNewChat(); setShowHistory(false); }}>
                   <Plus className="w-4 h-4 mr-1" />
                   New
                 </Button>
               </div>
             </div>
-            <div className="flex-1 overflow-y-auto">
-              <div className="p-4 space-y-2">
-                {chatSessions.map((s) => (
-                  <Card
-                    key={s.id}
-                    className={`p-3 cursor-pointer transition-colors hover:bg-accent ${
-                      currentSession === s.id ? "bg-accent border-primary" : ""
-                    }`}
-                    onClick={() => selectSession(s)}
-                  >
-                    <div className="flex items-start gap-3">
-                      <MessageSquare className="w-4 h-4 mt-0.5 text-muted-foreground" />
-                      <div className="flex-1 min-w-0">
-                        <p className="font-medium text-sm truncate text-foreground">
-                          {s.session_title || "Untitled Chat"}
-                        </p>
-                        <p className="text-xs text-muted-foreground">
-                          {format(new Date(s.updated_at), "MMM dd, yyyy")}
-                        </p>
-                      </div>
-                    </div>
-                  </Card>
-                ))}
-                {chatSessions.length === 0 && (
-                  <div className="text-center py-8 text-muted-foreground">
-                    <MessageSquare className="w-8 h-8 mx-auto mb-2 opacity-50" />
-                    <p className="text-sm">No chat history yet</p>
-                  </div>
-                )}
-              </div>
+            <div className="cc-hist-list">
+              {chatSessions.map((s) => (
+                <button key={s.id} type="button" className={`cc-hist-item${currentSession === s.id ? " on" : ""}`} onClick={() => selectSession(s)}>
+                  <MessageSquare aria-hidden />
+                  <span className="min-w-0">
+                    <b>{s.session_title || "Untitled chat"}</b>
+                    <small>{format(new Date(s.updated_at), "MMM d, yyyy · h:mm a")}</small>
+                  </span>
+                </button>
+              ))}
+              {chatSessions.length === 0 && (
+                <div className="text-center py-10 text-muted-foreground">
+                  <MessageSquare className="w-7 h-7 mx-auto mb-2 opacity-50" />
+                  <p className="text-sm">No conversations yet</p>
+                </div>
+              )}
             </div>
           </div>
         </SheetContent>
       </Sheet>
 
-      {/* Main Chat Area */}
-      <div className="flex-1 flex flex-col w-full min-h-0">
-        {/* Messages */}
-        <div className="flex-1 overflow-y-auto" ref={scrollAreaRef}>
-          {messages.length === 0 ? (
-            /* Discovery Landing Page */
-            <div className="flex flex-col min-h-full">
-              {/* Header — Home (far left) + Menu, then greeting on the right */}
-              {!embedded && (
-              <div className="flex items-center justify-between gap-3 py-2 px-4 border-b border-border">
-                <div className="flex items-center gap-3">
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="rounded-lg"
-                    onClick={() => navigate('/dashboard')}
-                    title="Go to Dashboard"
-                  >
-                    <Home className="w-5 h-5" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="rounded-lg"
-                    onClick={() => setShowHistory(true)}
-                    title="Chat history"
-                  >
-                    <Menu className="w-5 h-5" />
-                  </Button>
-                  <span className="text-sm font-medium text-muted-foreground">Discovery</span>
-                </div>
-                <div className="flex items-center gap-3">
-                  <span className="text-sm text-muted-foreground">
-                    {isLoading
-                      ? (activeFunction
-                          ? `${functionDisplayNames[activeFunction] || 'Processing'}...`
-                          : 'Searching...')
-                      : `Hey ${profile?.full_name?.split(' ')[0] || 'there'}, good ${getTimeOfDayGreeting()}!`
-                    }
-                  </span>
-                </div>
-              </div>
-              )}
-
-              {/* Centered Content */}
-              <div className={`flex-1 flex flex-col items-center justify-center px-6 bg-card ${embedded ? 'py-6' : 'py-12'}`}>
-                <div className="w-full max-w-2xl space-y-8">
-                  {/* Discovery Headline */}
-                  {!embedded && (
-                    <div className="text-center space-y-2">
-                      <h1 className="text-3xl md:text-4xl font-semibold text-foreground">
-                        Explore suppliers, documents, and compliance insights
-                      </h1>
-                      <p className="text-muted-foreground text-base">
-                        Ask questions, search your data, or click a suggestion below
-                      </p>
-                    </div>
-                  )}
-                  {embedded && scopedSupplier && (
-                    <div className="text-center space-y-1">
-                      <h2 className="text-lg font-semibold text-foreground">Ask about {scopedSupplier.name}</h2>
-                      <p className="text-sm text-muted-foreground">Grounded in this supplier's requirements, evidence and gaps. Type @ to switch suppliers.</p>
-                    </div>
-                  )}
-                  
-                  {/* Smart Search Input */}
-                  <div className="relative flex items-center gap-2 bg-card border border-border rounded-2xl shadow-lg hover:shadow-xl transition-all p-3">
-                    {renderMentionDropdown()}
-                    {scopedSupplier ? <div className="ml-1">{renderScopeChip()}</div> : <Search className="w-5 h-5 text-muted-foreground ml-2" />}
-                    <Input
-                      ref={inputRef}
-                      value={inputMessage}
-                      onChange={(e) => handleInputChange(e.target.value)}
-                      onKeyPress={handleKeyPress}
-                      placeholder={scopedSupplier ? `Ask about ${scopedSupplier.name}…` : "Ask anything — type @ to focus on a supplier"}
-                      className="flex-1 border-0 focus-visible:ring-0 text-base bg-transparent"
-                      disabled={isLoading || isRecording || isTranscribing}
-                    />
-                    {/* Mic Button */}
-                    <Button 
-                      variant="ghost" 
-                      size="icon" 
-                      className={`rounded-full transition-all ${
-                        isRecording 
-                          ? 'bg-destructive text-destructive-foreground animate-pulse' 
-                          : isTranscribing 
-                            ? 'bg-primary/20' 
-                            : ''
-                      }`}
-                      onClick={handleMicClick}
-                      disabled={isTranscribing || isLoading}
-                    >
-                      {isTranscribing ? (
-                        <Loader2 className="w-5 h-5 animate-spin" />
-                      ) : isRecording ? (
-                        <MicOff className="w-5 h-5" />
-                      ) : (
-                        <Mic className="w-5 h-5 text-muted-foreground" />
-                      )}
-                    </Button>
-                    <Button 
-                      onClick={sendMessage} 
-                      disabled={isLoading || !inputMessage.trim()} 
-                      size="icon"
-                      className="rounded-full h-10 w-10"
-                    >
-                      {isLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-                    </Button>
-                  </div>
-
-                  {/* Quick Action Chips */}
-                  <div className="flex flex-wrap justify-center gap-3">
-                    {quickActions.map((action) => (
-                      <Button
-                        key={action.label}
-                        variant="outline"
-                        className="rounded-full gap-2 px-4 py-2 h-auto text-sm hover:bg-accent hover:border-primary/50 transition-all"
-                        onClick={() => handleQuickAction(action.query)}
-                        disabled={isLoading}
-                      >
-                        <action.icon className="w-4 h-4" />
-                        {action.label}
-                      </Button>
-                    ))}
-                  </div>
-
-                  {/* Suggested Insights */}
-                  <div className="space-y-4 pt-4">
-                    <div className="flex items-center gap-2 justify-center">
-                      <Sparkles className="w-4 h-4 text-primary" />
-                      <span className="text-sm font-medium text-muted-foreground">Suggested insights</span>
-                    </div>
-                    <div className="space-y-2">
-                      {suggestedInsights.map((insight, index) => (
-                        <button
-                          key={index}
-                          className="w-full text-left p-3 rounded-lg border border-border/50 bg-card/50 hover:bg-accent hover:border-primary/30 transition-all text-sm text-muted-foreground hover:text-foreground group"
-                          onClick={() => handleQuickAction(insight)}
-                          disabled={isLoading}
-                        >
-                          <span className="flex items-center gap-2">
-                            <span className="w-1.5 h-1.5 rounded-full bg-primary/50 group-hover:bg-primary transition-colors" />
-                            {insight}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              </div>
+      {isPanel && (
+        <header className="cc-head">
+          <div className="cc-brand">
+            <span className="cc-mk" aria-hidden>
+              <img src="/brand/compliance-compass-on-dark.svg" alt="" />
+            </span>
+            <div className="min-w-0">
+              <b>{wsT.compliance_compass || "Compliance Compass"}</b>
+              <small>
+                <i aria-hidden />
+                {pageContext ? <>Looking at <b>{pageContext}</b></> : "Cites every answer"}
+              </small>
             </div>
+          </div>
+          <div className="sp" />
+          <button type="button" className="cc-ib" onClick={() => setShowHistory(true)} aria-label="Chat history" title="Chat history">
+            <PanelLeft />
+          </button>
+          <button type="button" className="cc-ib" onClick={() => void startNewChat()} disabled={isLoading} aria-label="New chat" title="New chat">
+            <SquarePen />
+          </button>
+          <button
+            type="button"
+            className="cc-ib"
+            onClick={() => navigate("/chat", { state: currentSession ? { sessionId: currentSession } : undefined })}
+            aria-label="Open full screen"
+            title="Open full screen"
+          >
+            <Maximize2 />
+          </button>
+          <button type="button" className="cc-ib" onClick={onClose} aria-label="Close Compass" title="Close (Esc)">
+            <X />
+          </button>
+        </header>
+      )}
+
+      {!embedded && !isPanel && (
+        <header className="cc-head">
+          <button type="button" className="cc-ib" onClick={() => navigate("/dashboard")} aria-label="Back to dashboard" title="Dashboard">
+            <Home />
+          </button>
+          <button type="button" className="cc-ib" onClick={() => setShowHistory(true)} aria-label="Chat history" title="Chat history">
+            <PanelLeft />
+          </button>
+          <div className="cc-brand">
+            <span className="cc-mk" aria-hidden>
+              <img src="/brand/compliance-compass-on-dark.svg" alt="" />
+            </span>
+            <div className="min-w-0">
+              <b>{wsT.compliance_compass || "Compliance Compass"}</b>
+              <small>
+                <i aria-hidden />
+                Cites every answer
+              </small>
+            </div>
+          </div>
+          <div className="sp" />
+          <button type="button" className="cc-pillbtn" onClick={() => void startNewChat()} disabled={isLoading} title="New chat">
+            <SquarePen aria-hidden />
+            <span>New chat</span>
+          </button>
+        </header>
+      )}
+
+      <div className="cc-scroll" ref={scrollAreaRef}>
+        <div className="cc-col">
+          {messages.length === 0 ? (
+            <EmptyState
+              firstName={firstName}
+              companyName={companyName}
+              industry={companyInfo?.industry}
+              scopedName={scopedSupplier?.name}
+              supplierHint={connectedSuppliers[0]?.name}
+              onAsk={handleQuickAction}
+              disabled={isLoading || !companyInfo}
+              compact={embedded || isPanel}
+              locked={Boolean(lockedSupplier)}
+            />
           ) : (
-            <div className="flex flex-col flex-1 bg-card">
-              {/* Header — Home (far left) + Menu, then greeting on the right */}
-              {!embedded && (
-              <div className="flex items-center justify-between gap-3 py-2 px-4 border-b border-border sticky top-0 bg-background z-10">
-                <div className="flex items-center gap-3">
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="rounded-lg"
-                    onClick={() => navigate('/dashboard')}
-                    title="Go to Dashboard"
-                  >
-                    <Home className="w-5 h-5" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="rounded-lg"
-                    onClick={() => setShowHistory(true)}
-                    title="Chat history"
-                  >
-                    <Menu className="w-5 h-5" />
-                  </Button>
-                  <span className="text-sm font-medium text-muted-foreground">{wsT.compliance_compass}</span>
-                </div>
-                <div className="flex items-center gap-3">
-                  <span className="text-sm text-muted-foreground">
-                    {isLoading
-                      ? (activeFunction
-                          ? `${functionDisplayNames[activeFunction] || 'Processing'}...`
-                          : 'Searching...')
-                      : `Hey ${profile?.full_name?.split(' ')[0] || 'there'}, good ${getTimeOfDayGreeting()}!`
-                    }
-                  </span>
-                </div>
-              </div>
+            <div className="cc-thread" aria-live="polite">
+              {messages.map((m) =>
+                m.role === "user" ? (
+                  <div key={m.id} className={`cc-msg u${freshIdsRef.current.has(m.id) ? " new" : ""}`}>
+                    <p>
+                      {m.metadata?.scope && <span className="scope">@{m.metadata.scope}</span>}
+                      {m.content}
+                    </p>
+                  </div>
+                ) : m.role === "assistant" ? (
+                  renderAssistant(m)
+                ) : null,
               )}
-              <div className="space-y-1 px-6 py-6 max-w-4xl mx-auto w-full bg-card">
-                {messages.map((m) => (
-                  <div key={m.id} className="flex items-start gap-4 p-6 transition-colors group">
-                    <div
-                      className={`w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 ${
-                        m.role === "user"
-                          ? "bg-primary text-primary-foreground"
-                          : "bg-gradient-to-br from-primary/20 to-primary/10 border border-primary/20"
-                      }`}
-                    >
-                      {m.role === "user" ? <User className="w-4 h-4" /> : <Shield className="w-4 h-4 text-primary" />}
-                    </div>
-                    <div className="flex-1 min-w-0 space-y-2">
-                      <div className="font-medium text-sm text-foreground">
-                        {m.role === "user" ? "You" : "Compliance AI"}
-                      </div>
-                      <div className="prose prose-sm max-w-none" data-copy-id={m.id}>
-                        {m.role === "assistant" ? (
-                          m.metadata?.structured_response || typeof m.content !== "string"
-                            ? renderStructuredMessage(m)
-                            : hasStructuredContent(m.content)
-                              ? <StructuredResponseRenderer
-                                  content={m.content}
-                                  onEmailSupplier={handleEmailSupplier}
-                                  onViewSupplierDetails={handleViewSupplierDetails}
-                                  onQuickAction={handleStructuredQuickAction}
-                                />
-                              : <MarkdownMessage>{m.content}</MarkdownMessage>
-                        ) : typeof m.content === "string" ? (
-                          <p className="text-muted-foreground leading-relaxed whitespace-pre-wrap">{m.content}</p>
-                        ) : (
-                          <pre className="text-xs text-muted-foreground whitespace-pre-wrap">
-                            {JSON.stringify(m.content, null, 2)}
-                          </pre>
-                        )}
-                      </div>
-
-                      {/* Action buttons for assistant messages */}
-                      {m.role === 'assistant' && (
-                        <ResponseActionButtons
-                          message={m}
-                          messages={messages}
-                          onRegenerate={handleRegenerate}
-                          onShare={handleShareMessage}
-                        />
-                      )}
-                    </div>
-                  </div>
-                ))}
-
-              {isLoading && (
-                <div className="flex items-start gap-4 p-6 bg-accent/20">
-                  <div className="w-8 h-8 rounded-full bg-gradient-to-br from-primary/20 to-primary/10 border border-primary/20 flex items-center justify-center">
-                    <Loader2 className="w-4 h-4 text-primary animate-spin" />
-                  </div>
-                  <div className="flex-1 space-y-2">
-                    <div className="font-medium text-sm text-foreground">Compliance AI</div>
-                    <div className="flex items-center gap-2 text-muted-foreground text-sm">
-                      <div className="flex gap-1">
-                        <div className="w-1 h-1 bg-primary rounded-full animate-bounce" />
-                        <div
-                          className="w-1 h-1 bg-primary rounded-full animate-bounce"
-                          style={{ animationDelay: "0.1s" }}
-                        />
-                        <div
-                          className="w-1 h-1 bg-primary rounded-full animate-bounce"
-                          style={{ animationDelay: "0.2s" }}
-                        />
-                      </div>
-                      <ThinkingIndicator />
-                    </div>
-                  </div>
-                </div>
-              )}
-              </div>
             </div>
           )}
         </div>
-        {messages.length > 0 && (
-          <div className="sticky bottom-0 p-6 pb-8">
-            <div className="max-w-3xl mx-auto">
-              <div className="relative flex items-center gap-2 bg-background/95 backdrop-blur-sm border border-border/50 rounded-full shadow-lg hover:shadow-xl transition-all p-3 px-4">
-                {renderMentionDropdown()}
-                {/* Mic Button */}
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className={`rounded-full transition-all ${
-                    isRecording
-                      ? 'bg-destructive text-destructive-foreground animate-pulse'
-                      : isTranscribing
-                        ? 'bg-primary/20'
-                        : ''
-                  }`}
-                  onClick={handleMicClick}
-                  disabled={isTranscribing || isLoading}
-                >
-                  {isTranscribing ? (
-                    <Loader2 className="w-5 h-5 animate-spin" />
-                  ) : isRecording ? (
-                    <MicOff className="w-5 h-5" />
-                  ) : (
-                    <Mic className="w-5 h-5 text-muted-foreground" />
-                  )}
-                </Button>
-                {renderScopeChip()}
-                <Input
-                  ref={inputRef}
-                  value={inputMessage}
-                  onChange={(e) => handleInputChange(e.target.value)}
-                  onKeyPress={handleKeyPress}
-                  placeholder={scopedSupplier ? `Ask about ${scopedSupplier.name}…` : "Ask anything — type @ to focus on a supplier"}
-                  className="flex-1 border-0 focus-visible:ring-0 text-base bg-transparent"
-                  disabled={isLoading || isRecording || isTranscribing}
-                />
-                {/* Audio Button */}
-                <Button 
-                  variant="ghost" 
-                  size="icon" 
-                  className={`rounded-full transition-all ${
-                    isPlayingAudio 
-                      ? 'bg-primary text-primary-foreground' 
-                      : isGeneratingAudio 
-                        ? 'bg-primary/20' 
-                        : ''
-                  }`}
-                  onClick={handleAudioClick}
-                  disabled={isGeneratingAudio}
-                >
-                  {isGeneratingAudio ? (
-                    <Loader2 className="w-5 h-5 animate-spin" />
-                  ) : isPlayingAudio ? (
-                    <Square className="w-4 h-4" />
-                  ) : (
-                    <Volume2 className="w-5 h-5 text-muted-foreground" />
-                  )}
-                </Button>
-                <Button 
-                  onClick={sendMessage} 
-                  disabled={isLoading || !inputMessage.trim()} 
-                  size="icon"
-                  className="rounded-full h-10 w-10 shadow-sm bg-black hover:bg-gray-800 text-white"
-                >
-                  {isLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-                </Button>
-              </div>
-            </div>
-          </div>
-        )}
+      </div>
+
+      <div className="cc-foot">
+        <div className="cc-col">
+          <Composer
+            ref={inputRef}
+            value={inputMessage}
+            onChange={handleInputChange}
+            onSend={() => { stickRef.current = true; void sendMessage(); }}
+            onStop={stopAnswer}
+            loading={isLoading}
+            placeholder={scopedSupplier ? `Ask about ${scopedSupplier.name}…` : "Ask about suppliers, documents or requirements. Type @ to focus."}
+            leading={renderScopeChip()}
+            overlay={renderMentionDropdown()}
+            context={
+              messages.length > 0 && !isPanel ? (
+                <div className="cc-ctx">
+                  <i aria-hidden />
+                  Looking at <b>{scopedSupplier?.name ?? companyName ?? "your workspace"}</b>
+                </div>
+              ) : undefined
+            }
+            recording={isRecording}
+            transcribing={isTranscribing}
+            onMic={handleMicClick}
+            footnote="Compass cites every answer. Your reviewer decides."
+          />
+        </div>
       </div>
 
       {/* Document Viewer */}

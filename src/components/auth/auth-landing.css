@@ -1,0 +1,871 @@
+/* Sign-in page in the tracer2c.com homepage look.
+   Desktop: split screen — a people photo panel (the homepage "For the people who
+   sign off on every lot" photos) beside a clean form on the hero's paper + mint glow.
+   Mobile: the photo becomes a full-bleed header and the form a bottom sheet.
+   Tokens mirror the site's /v3/v3.css, /v3/hero-e2.css, /v3/people.css and
+   /v3/trust.css. Everything is scoped under .r2l / .r2l-dialog so the app's dark
+   theme is untouched. */
+
+.r2l,
+.r2l-dialog {
+  --paper: #fefefe;
+  --soft: #f2f4f1;
+  --paper2: #e8ece8;
+  --ink: #0c1f1c;
+  --ink2: #3d544c;
+  --muted: #66796f;
+  --line: #dde3de;
+  --line-a: rgba(12, 31, 28, 0.12);
+  --green: #087765;
+  --green2: #12a06e;
+  --mint: #2dbd8e;
+  --amber: #d98a1f;
+  --red: #b04a2c;
+  --red-s: #fbe9e5;
+  --pine: #06130f;
+  --pine2: #0d2923;
+  --disp: Archivo, "IBM Plex Sans", system-ui, sans-serif;
+  --ui: "IBM Plex Sans", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, monospace;
+  --out: cubic-bezier(0.16, 1, 0.3, 1);
+  color: var(--ink);
+  font: 16px/1.55 var(--ui);
+  -webkit-font-smoothing: antialiased;
+  color-scheme: light;
+}
+.r2l *,
+.r2l-dialog * {
+  box-sizing: border-box;
+}
+.r2l h1,
+.r2l h2,
+.r2l-dialog h2 {
+  font-family: var(--disp);
+  font-weight: 500;
+  margin: 0;
+}
+.r2l p {
+  margin: 0;
+}
+.r2l ::selection {
+  background: #cdeedd;
+  color: var(--ink);
+}
+.r2l :focus-visible,
+.r2l-dialog :focus-visible {
+  outline: 2px solid var(--green2);
+  outline-offset: 3px;
+}
+
+/* ───────────── page grid ───────────── */
+.r2l {
+  min-height: 100svh;
+  display: grid;
+  grid-template-columns: minmax(0, 1.08fr) minmax(480px, 1fr);
+  background: var(--paper);
+}
+
+/* ───────────── left: people panel ───────────── */
+.r2l-art {
+  position: sticky;
+  top: 0;
+  height: 100svh;
+  padding: 14px 0 14px 14px;
+}
+.r2l-art-in {
+  position: relative;
+  height: 100%;
+  border-radius: 28px;
+  overflow: hidden;
+  background: var(--pine);
+  isolation: isolate;
+  color: #fff;
+}
+.r2l-slide {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transform: scale(1.06);
+  transition: opacity 1.2s ease, transform 7s linear;
+}
+.r2l-slide.on {
+  opacity: 1;
+  transform: scale(1);
+}
+/* pine wash: readable top + bottom, photo breathes in the middle */
+.r2l-art-in::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background:
+    linear-gradient(180deg, rgba(6, 19, 15, 0.62) 0%, rgba(6, 19, 15, 0) 24%),
+    linear-gradient(180deg, rgba(6, 19, 15, 0) 38%, rgba(6, 19, 15, 0.55) 62%, rgba(6, 19, 15, 0.94) 100%);
+}
+/* mint horizon glow, from the homepage closing section */
+.r2l-art-glow {
+  position: absolute;
+  z-index: 1;
+  left: 50%;
+  bottom: -18%;
+  width: 120%;
+  height: 50%;
+  translate: -50% 0;
+  pointer-events: none;
+  background: radial-gradient(ellipse 50% 70% at 50% 100%, rgba(45, 189, 142, 0.32), rgba(45, 189, 142, 0.08) 50%, transparent 76%);
+}
+.r2l-art-top,
+.r2l-art-foot {
+  position: absolute;
+  z-index: 2;
+  left: clamp(24px, 3vw, 44px);
+  right: clamp(24px, 3vw, 44px);
+}
+.r2l-art-top {
+  top: clamp(22px, 3vw, 36px);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.r2l-art-top img {
+  height: 28px;
+  width: auto;
+  display: block;
+}
+.r2l-glass {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  color: #fff;
+  font-size: 13.5px;
+  font-weight: 500;
+  text-decoration: none;
+  transition: background 0.25s, border-color 0.25s;
+}
+.r2l-glass:hover {
+  background: rgba(255, 255, 255, 0.2);
+  border-color: rgba(255, 255, 255, 0.4);
+}
+.r2l-art-foot {
+  bottom: clamp(24px, 3vw, 40px);
+  display: grid;
+  gap: 18px;
+}
+.r2l-role {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 11px 7px 9px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  font: 500 10.5px/1 var(--mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+.r2l-role::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--mint);
+  box-shadow: 0 0 8px var(--mint);
+}
+.r2l-art h2 {
+  font-size: clamp(34px, 3.6vw, 60px);
+  line-height: 1.02;
+  letter-spacing: -0.045em;
+  max-width: 11em;
+  text-wrap: balance;
+}
+.r2l-cap {
+  font: 400 clamp(15px, 1.15vw, 17.5px) / 1.45 var(--ui);
+  color: rgba(255, 255, 255, 0.78);
+  max-width: 30em;
+  min-height: 2.9em;
+}
+.r2l-cap span {
+  display: inline-block;
+  animation: r2l-fadeup 0.7s var(--out) both;
+}
+.r2l-thumbs {
+  display: flex;
+  gap: 10px;
+  margin-top: 4px;
+}
+.r2l-thumb {
+  position: relative;
+  flex: 1;
+  max-width: 180px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px 6px 6px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.72);
+  font: 500 13px/1.2 var(--ui);
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  transition: background 0.3s, border-color 0.3s, color 0.3s;
+}
+.r2l-thumb img {
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  object-fit: cover;
+  flex: none;
+}
+.r2l-thumb:hover {
+  color: #fff;
+  border-color: rgba(255, 255, 255, 0.32);
+}
+.r2l-thumb[aria-current="true"] {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.36);
+}
+/* progress hairline on the active thumb */
+.r2l-thumb[aria-current="true"]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  width: 100%;
+  background: var(--mint);
+  transform-origin: 0 50%;
+  animation: r2l-progress var(--dur, 6s) linear both;
+}
+.r2l-paused .r2l-thumb[aria-current="true"]::after {
+  animation: none;
+  transform: scaleX(1);
+}
+
+/* ───────────── right: form pane ───────────── */
+.r2l-pane {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 100svh;
+  padding: 26px clamp(24px, 4vw, 64px) 22px;
+  background:
+    radial-gradient(520px 420px at 50% 0%, rgba(45, 189, 142, 0.16), transparent 75%) no-repeat,
+    linear-gradient(180deg, var(--soft) 0, var(--paper) 62%);
+}
+.r2l-pane-top {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 14px;
+  min-height: 40px;
+  font-size: 14px;
+  color: var(--ink2);
+}
+.r2l-pane-top .r2l-logo-m {
+  display: none;
+}
+.r2l-sheet {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  width: 100%;
+  max-width: 420px;
+  margin: 0 auto;
+  padding: clamp(24px, 5vh, 56px) 0;
+}
+.r2l-new {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  padding: 0 12px 0 4px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.75);
+  border: 1px solid #d6e2da;
+  box-shadow: 0 1px 2px rgba(12, 31, 28, 0.05);
+  font-size: 13.5px;
+  color: var(--ink2);
+}
+.r2l-new b {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 99px;
+  background: var(--ink);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 500;
+}
+.r2l-sheet h1 {
+  margin-top: 20px;
+  font-size: clamp(32px, 2.9vw, 44px);
+  line-height: 1.04;
+  letter-spacing: -0.04em;
+}
+.r2l-sheet-sub {
+  margin-top: 10px !important;
+  color: var(--ink2);
+  font-size: 16px;
+}
+.r2l-stack {
+  display: grid;
+  gap: 16px;
+  margin-top: 28px;
+}
+
+/* ───────────── fields ───────────── */
+.r2l-fld {
+  display: grid;
+  gap: 7px;
+}
+.r2l-fld > label,
+.r2l-label {
+  font: 600 14px/1.3 var(--ui);
+  color: var(--ink);
+}
+.r2l-fld label em {
+  font-weight: 400;
+  font-style: normal;
+  color: var(--muted);
+}
+.r2l-input {
+  width: 100%;
+  height: 50px;
+  border: 1px solid #cfd8d2;
+  border-radius: 12px;
+  background: #fff;
+  padding: 0 15px;
+  font: 400 16px var(--ui);
+  color: var(--ink);
+  box-shadow: 0 1px 2px rgba(12, 31, 28, 0.04);
+  transition: border-color 0.2s, box-shadow 0.2s;
+  appearance: none;
+  -webkit-appearance: none;
+}
+.r2l-input::placeholder {
+  color: #9aaba5;
+}
+.r2l-input:hover:not(:disabled) {
+  border-color: #a9b8b0;
+}
+.r2l-input:focus {
+  outline: none;
+  border-color: var(--green2);
+  box-shadow: 0 0 0 4px rgba(18, 160, 110, 0.15);
+}
+.r2l-input:disabled {
+  opacity: 0.6;
+}
+.r2l-input.invalid {
+  border-color: var(--red);
+  background: #fffaf8;
+}
+.r2l-input-wrap {
+  position: relative;
+}
+.r2l-input-wrap .r2l-input {
+  padding-right: 48px;
+}
+.r2l-eye {
+  position: absolute;
+  right: 5px;
+  top: 50%;
+  translate: 0 -50%;
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+  transition: color 0.2s, background 0.2s;
+}
+.r2l-eye:hover {
+  color: var(--ink);
+  background: rgba(12, 31, 28, 0.05);
+}
+.r2l-code {
+  height: 60px;
+  text-align: center;
+  font-family: var(--mono);
+  font-size: 26px;
+  letter-spacing: 0.4em;
+}
+.r2l-code.recovery {
+  font-size: 18px;
+  letter-spacing: 0.14em;
+}
+.r2l-err {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--red);
+  font-weight: 500;
+}
+.r2l-alert {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--red-s);
+  color: var(--red);
+  font-size: 14px;
+  font-weight: 500;
+}
+.r2l-row-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.r2l-or {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--muted);
+  font: 500 11px/1 var(--mono);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+.r2l-or::before,
+.r2l-or::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+.r2l-link {
+  color: var(--green);
+  font-weight: 500;
+  text-decoration: none;
+  text-underline-offset: 4px;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  font-size: inherit;
+  font-family: inherit;
+}
+.r2l-link:hover {
+  text-decoration: underline;
+}
+.r2l-forgot {
+  font-size: 13.5px;
+}
+.r2l-consent {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--muted);
+  text-align: center;
+}
+.r2l-consent a {
+  color: var(--ink2);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* ───────────── buttons (homepage .hx-btn) ───────────── */
+.r2l-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  height: 50px;
+  padding: 0 24px;
+  border-radius: 999px;
+  font: 500 16px/1 var(--ui);
+  white-space: nowrap;
+  text-decoration: none;
+  border: 0;
+  cursor: pointer;
+  overflow: hidden;
+  isolation: isolate;
+  transition: background 0.2s, color 0.2s, border-color 0.2s, box-shadow 0.4s var(--out), transform 0.15s, opacity 0.2s;
+}
+.r2l-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+.r2l-btn::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(100deg, transparent 30%, rgba(255, 255, 255, 0.28) 50%, transparent 70%);
+  transform: translateX(-120%);
+  transition: transform 0.8s var(--out);
+}
+.r2l-btn:hover:not(:disabled)::after {
+  transform: translateX(120%);
+}
+.r2l-btn .arr {
+  font-style: normal;
+  transition: transform 0.4s var(--out);
+}
+.r2l-btn:hover:not(:disabled) .arr {
+  transform: translateX(3px);
+}
+.r2l-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.42;
+}
+.r2l-btn-block {
+  width: 100%;
+}
+.r2l-btn-ink {
+  background: var(--ink);
+  color: #fff;
+}
+.r2l-btn-ink:hover:not(:disabled) {
+  background: var(--pine);
+  box-shadow: 0 14px 34px -12px rgba(12, 31, 28, 0.6);
+}
+.r2l-btn-line {
+  border: 1px solid #c5cfc8;
+  color: var(--ink);
+  background: #fff;
+}
+.r2l-btn-line:hover:not(:disabled) {
+  border-color: var(--ink);
+}
+.r2l-btn-ghost {
+  background: transparent;
+  color: var(--ink2);
+}
+.r2l-btn-ghost:hover:not(:disabled) {
+  color: var(--ink);
+  background: rgba(12, 31, 28, 0.05);
+}
+
+/* ───────────── pane footer ───────────── */
+.r2l-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 18px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.r2l-foot nav {
+  display: flex;
+  gap: 16px;
+}
+.r2l-foot a {
+  color: var(--muted);
+  text-decoration: none;
+}
+.r2l-foot a:hover {
+  color: var(--ink);
+}
+.r2l-foot .r2l-foot-demo {
+  display: none;
+}
+
+/* MFA icon tile */
+.r2l-mfa-ico {
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  background: #eaf6f0;
+  color: var(--green);
+  margin-top: 20px;
+}
+
+/* role tiles + password meter (only if self-serve signup is re-enabled) */
+.r2l-tiles {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.r2l-tile {
+  text-align: left;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fff;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+  transition: border-color 0.2s, background 0.2s;
+}
+.r2l-tile:hover {
+  border-color: #a9b8b0;
+}
+.r2l-tile[aria-pressed="true"] {
+  border-color: var(--ink);
+  background: #eef3f0;
+}
+.r2l-tile b {
+  display: block;
+  font-size: 14.5px;
+  font-weight: 600;
+  margin-top: 6px;
+}
+.r2l-tile small {
+  display: block;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.r2l-strength {
+  height: 4px;
+  border-radius: 99px;
+  background: var(--paper2);
+  overflow: hidden;
+}
+.r2l-strength i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  transition: width 0.3s var(--out);
+}
+.r2l-reqs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px 10px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.r2l-reqs span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.r2l-reqs .met {
+  color: var(--green);
+}
+.r2l-mono {
+  font: 500 11px/1 var(--mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+/* Turnstile widget uses app theme vars; pin it to the light palette here */
+.r2l-turnstile [role="status"] {
+  background: #f4f7f5;
+  color: var(--muted);
+  border-radius: 12px;
+}
+.r2l-turnstile [role="status"] svg {
+  color: var(--muted);
+}
+.r2l-turnstile [role="alert"] {
+  border: 1px solid rgba(176, 74, 44, 0.3);
+  background: #fffaf8;
+  color: var(--ink2);
+  border-radius: 12px;
+  font-size: 13.5px;
+}
+.r2l-turnstile [role="alert"] button {
+  color: var(--ink);
+}
+
+/* reset-password dialog */
+.r2l-dialog {
+  background: #fff !important;
+  border: 1px solid var(--line) !important;
+  border-radius: 22px !important;
+  padding: clamp(22px, 3vw, 32px) !important;
+  box-shadow: 0 24px 48px -16px rgba(12, 31, 28, 0.28), 0 80px 100px -50px rgba(12, 31, 28, 0.35) !important;
+}
+.r2l-dialog h2 {
+  font-size: 26px;
+  letter-spacing: -0.035em;
+  line-height: 1.1;
+  color: var(--ink);
+}
+.r2l-dialog p {
+  color: var(--ink2);
+  font-size: 15px;
+}
+.r2l-dialog > button[type="button"]:last-child {
+  color: var(--muted);
+}
+.r2l-dialog-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+/* ───────────── motion ───────────── */
+.r2l-in {
+  animation: r2l-fadeup 0.9s var(--out) both;
+  animation-delay: var(--d, 0s);
+}
+@keyframes r2l-fadeup {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+}
+@keyframes r2l-progress {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .r2l *,
+  .r2l *::before,
+  .r2l *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* ───────────── tablet ───────────── */
+@media (max-width: 1080px) {
+  .r2l {
+    grid-template-columns: minmax(0, 0.9fr) minmax(440px, 1fr);
+  }
+  .r2l-thumb span {
+    display: none;
+  }
+  .r2l-thumb {
+    flex: none;
+    padding: 5px;
+  }
+}
+
+/* ───────────── mobile: photo header + bottom sheet ───────────── */
+@media (max-width: 860px) {
+  .r2l {
+    display: block;
+    background: var(--pine);
+  }
+  .r2l-art {
+    position: relative;
+    height: min(46svh, 420px);
+    padding: 0;
+  }
+  .r2l-art-in {
+    border-radius: 0;
+  }
+  .r2l-art-in::after {
+    background:
+      linear-gradient(180deg, rgba(6, 19, 15, 0.55) 0%, rgba(6, 19, 15, 0) 30%),
+      linear-gradient(180deg, rgba(6, 19, 15, 0) 40%, rgba(6, 19, 15, 0.8) 100%);
+  }
+  .r2l-art-glow,
+  .r2l-thumbs,
+  .r2l-cap {
+    display: none;
+  }
+  .r2l-art-top {
+    top: calc(env(safe-area-inset-top, 0px) + 18px);
+    left: 20px;
+    right: 20px;
+  }
+  .r2l-art-top img {
+    height: 24px;
+  }
+  .r2l-glass {
+    height: 32px;
+    padding: 0 12px;
+    font-size: 13px;
+  }
+  .r2l-art-foot {
+    left: 20px;
+    right: 20px;
+    bottom: 46px;
+    gap: 12px;
+  }
+  .r2l-art h2 {
+    font-size: clamp(28px, 8.4vw, 38px);
+    max-width: 12em;
+  }
+  .r2l-pane {
+    min-height: auto;
+    margin-top: -26px;
+    border-radius: 26px 26px 0 0;
+    padding: 10px 20px calc(env(safe-area-inset-bottom, 0px) + 84px);
+    background:
+      radial-gradient(360px 260px at 50% 0%, rgba(45, 189, 142, 0.12), transparent 75%) no-repeat,
+      var(--paper);
+    box-shadow: 0 -18px 40px -20px rgba(6, 19, 15, 0.5);
+    z-index: 3;
+  }
+  /* grab handle, iOS-sheet style */
+  .r2l-pane::before {
+    content: "";
+    display: block;
+    width: 38px;
+    height: 4px;
+    margin: 0 auto 6px;
+    border-radius: 99px;
+    background: #d3dbd6;
+  }
+  .r2l-pane-top {
+    display: none;
+  }
+  .r2l-sheet {
+    max-width: 480px;
+    padding: 18px 0 8px;
+    justify-content: flex-start;
+  }
+  .r2l-new {
+    display: none;
+  }
+  .r2l-sheet h1 {
+    margin-top: 6px;
+    font-size: 30px;
+  }
+  .r2l-sheet-sub {
+    font-size: 15px;
+  }
+  .r2l-stack {
+    margin-top: 22px;
+    gap: 14px;
+  }
+  .r2l-input,
+  .r2l-btn {
+    height: 52px;
+  }
+  .r2l-foot {
+    justify-content: center;
+    text-align: center;
+    padding-top: 14px;
+  }
+  .r2l-foot-copy {
+    width: 100%;
+    order: 2;
+  }
+  .r2l-foot .r2l-foot-demo {
+    display: inline;
+  }
+}
+@media (max-width: 380px) {
+  .r2l-glass span {
+    display: none;
+  }
+}

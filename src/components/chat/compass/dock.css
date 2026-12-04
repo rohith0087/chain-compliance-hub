@@ -1,0 +1,98 @@
+/* Compliance Compass docked panel. On wide screens the page makes room
+   (body padding), as in the tracer2c.com product demo; below 1100px the
+   panel overlays, and on phones it fills the screen. */
+
+:root {
+  --cc-dock-w: 440px;
+  --cc-dock-ease: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+body {
+  transition: padding-right 0.5s var(--cc-dock-ease);
+}
+
+@media (min-width: 1100px) {
+  body.cc-docked {
+    padding-right: var(--cc-dock-w);
+  }
+  /* Full-width fixed bars move over with the page. */
+  body.cc-docked .fixed.inset-x-0,
+  body.cc-docked .fixed.right-0:not(.cc-dock) {
+    right: var(--cc-dock-w);
+    transition: right 0.5s var(--cc-dock-ease);
+  }
+}
+
+@media (min-width: 1600px) {
+  :root { --cc-dock-w: 480px; }
+}
+
+.cc-dock {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 45;
+  width: var(--cc-dock-w);
+  max-width: 100vw;
+  display: flex;
+  flex-direction: column;
+  background: hsl(var(--background));
+  border-left: 1px solid hsl(var(--border));
+  box-shadow: -28px 0 60px -40px rgba(12, 31, 28, 0.45);
+  transform: translateX(100%);
+  visibility: hidden;
+  transition: transform 0.5s var(--cc-dock-ease), visibility 0s linear 0.5s;
+}
+.cc-dock.on {
+  transform: none;
+  visibility: visible;
+  transition: transform 0.5s var(--cc-dock-ease);
+}
+.dark .cc-dock {
+  box-shadow: -28px 0 60px -36px rgba(0, 0, 0, 0.85);
+}
+.cc-dock > .cc { flex: 1; min-height: 0; height: 100%; }
+
+@media (max-width: 1099px) {
+  .cc-dock { width: min(100vw, 460px); }
+  .cc-dock.on { box-shadow: -30px 0 80px -20px rgba(0, 0, 0, 0.35); }
+}
+@media (max-width: 640px) {
+  .cc-dock { width: 100vw; border-left: 0; }
+}
+
+/* launcher: the Compass mark on the brand disc */
+.cc-launch .cc-launch-mk {
+  position: absolute;
+  inset: 6px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: linear-gradient(145deg, #12a06e, #0d6b4b);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+  transition: transform 0.35s var(--cc-dock-ease);
+}
+.cc-launch .cc-launch-mk img { width: 24px; height: 24px; }
+.cc-launch:hover .cc-launch-mk { transform: scale(1.06) rotate(-8deg); }
+.cc-kbd {
+  margin-left: 6px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid hsl(var(--border));
+  font: 500 10.5px/1.4 "IBM Plex Mono", ui-monospace, monospace;
+  opacity: 0.8;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body, .cc-dock, .cc-dock.on { transition: none; }
+}
+
+/* ---------- the chat inside the panel ---------- */
+.cc.panel .cc-col { max-width: none; padding-left: 16px; padding-right: 16px; }
+.cc.panel .cc-head { height: 56px; padding: 0 8px 0 12px; gap: 6px; }
+.cc.panel .cc-brand small { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cc.panel .cc-brand small b { color: var(--cc-ink2); font-weight: 600; }
+.cc.panel .cc-fn { display: none; }
+.cc.panel .cc-foot { padding-bottom: 12px; }
+.cc.panel .cc-msg.u p { max-width: 88%; }

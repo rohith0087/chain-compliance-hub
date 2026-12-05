@@ -621,3 +621,271 @@ Rules: 3-6 sections, 3-8 fields each, start with supplier and site identificatio
     return { success: false, error: error instanceof Error ? error.message : String(error) };
   }
 }
+
+// ============= DOCUMENT SITUATION (before any request) =============
+// "Request X from Y" is only the right move when Y has nothing for X. Each
+// document type is looked up first: is it required at all, is a request
+// already open, is an approved copy on file and when does it expire.
+
+const DOC_STOP = new Set(['certificate', 'cert', 'document', 'doc', 'copy', 'the', 'a', 'of', 'and', 'form']);
+const docTokens = (s: string) => norm(s).split(' ').filter((t) => t && !DOC_STOP.has(t));
+
+/** Pure: loose match between two document type names ("Business License" ~ "business_license"). */
+export function docTypeMatches(a: string, b: string): boolean {
+  const x = norm(a);
+  const y = norm(b);
+  if (!x || !y) return false;
+  if (x === y || x.includes(y) || y.includes(x)) return true;
+  const ta = new Set(docTokens(a));
+  const tb = new Set(docTokens(b));
+  if (!ta.size || !tb.size) return false;
+  const shared = [...ta].filter((t) => tb.has(t)).length;
+  return shared / Math.max(ta.size, tb.size) >= 0.6;
+}
+
+export type DocState =
+  | 'none'
+  | 'requested'
+  | 'in_review'
+  | 'rejected'
+  | 'approved'
+  | 'expiring'
+  | 'expired';
+
+export interface SituationRequest {
+  id: string;
+  status: string;
+  fulfillment_status?: string | null;
+  created_at: string;
+  due_date?: string | null;
+}
+export interface SituationUpload {
+  id: string;
+  request_id: string;
+  status: string;
+  version?: number | null;
+  expiration_date?: string | null;
+  created_at: string;
+}
+export interface DocSituation {
+  state: DocState;
+  /** The open request, when one is waiting on the supplier. */
+  open_request?: { id: string; requested_on: string; due_date: string | null; days_overdue: number; has_rejected_upload: boolean } | null;
+  /** The latest file the supplier sent for this document. */
+  latest_document?: { id: string; request_id: string; status: string; version: number; uploaded_on: string; expiration_date: string | null; days_left: number | null } | null;
+  /** The newest approved copy, kept as the base for a new version. */
+  approved_document?: { id: string; request_id: string; expiration_date: string | null; days_left: number | null } | null;
+}
+
+const OPEN_REQ = new Set(['pending', 'submitted']);
+const CLOSED_FULFILMENT = new Set(['superseded', 'cancelled_duplicate', 'fulfilled_existing']);
+const dayMs = 86_400_000;
+const daysBetween = (fromIso: string, to: Date) => Math.round((Date.parse(`${fromIso.slice(0, 10)}T00:00:00Z`) - Date.parse(`${to.toISOString().slice(0, 10)}T00:00:00Z`)) / dayMs);
+
+/** Pure: where one document type stands with one supplier. */
+export function documentSituation(requests: SituationRequest[], uploads: SituationUpload[], now: Date = new Date(), expiringDays = 60): DocSituation {
+  const byNewest = <T extends { created_at: string }>(xs: T[]) => [...xs].sort((a, b) => b.created_at.localeCompare(a.created_at));
+  const ups = byNewest(uploads);
+  const latest = ups[0];
+  const approved = ups.find((u) => u.status === 'approved');
+  const open = byNewest(requests).find((r) => OPEN_REQ.has(String(r.status).toLowerCase()) && !CLOSED_FULFILMENT.has(String(r.fulfillment_status ?? '')));
+  const daysLeft = (u?: SituationUpload) => (u?.expiration_date ? daysBetween(u.expiration_date, now) : null);
+
+  const latestDoc = latest
+    ? { id: latest.id, request_id: latest.request_id, status: latest.status, version: Number(latest.version ?? 1), uploaded_on: latest.created_at.slice(0, 10), expiration_date: latest.expiration_date ?? null, days_left: daysLeft(latest) }
+    : null;
+  const approvedDoc = approved ? { id: approved.id, request_id: approved.request_id, expiration_date: approved.expiration_date ?? null, days_left: daysLeft(approved) } : null;
+  const openReq = open
+    ? {
+        id: open.id,
+        requested_on: open.created_at.slice(0, 10),
+        due_date: open.due_date ?? null,
+        days_overdue: open.due_date ? Math.max(0, -daysBetween(open.due_date, now)) : 0,
+        has_rejected_upload: ups.some((u) => u.request_id === open.id && u.status === 'rejected'),
+      }
+    : null;
+
+  let state: DocState;
+  if (latest && (latest.status === 'pending_review' || latest.status === 'submitted')) state = 'in_review';
+  else if (openReq && (!approved || open!.created_at > approved.created_at)) state = 'requested';
+  else if (approved) {
+    const d = daysLeft(approved);
+    state = d === null || d > expiringDays ? 'approved' : d < 0 ? 'expired' : 'expiring';
+  } else if (latest?.status === 'rejected') state = 'rejected';
+  else state = 'none';
+
+  return { state, open_request: openReq, latest_document: latestDoc, approved_document: approvedDoc };
+}
+
+/** Pure: who asks for this document (default requirements, active frameworks). */
+export function whoRequires(docType: string, defaults: { document_type: string; document_name?: string | null }[], frameworkDocs: { code: string; name: string; document_type: string }[]): string[] {
+  const out: string[] = [];
+  if (defaults.some((d) => docTypeMatches(d.document_type, docType) || (d.document_name && docTypeMatches(d.document_name, docType)))) out.push('Your default requirements');
+  for (const f of frameworkDocs) {
+    if ((docTypeMatches(f.document_type, docType) || docTypeMatches(f.name, docType)) && !out.includes(f.code)) out.push(f.code);
+  }
+  return out;
+}
+
+export async function checkDocumentStatus(db: Db, buyerId: string, params: { supplier_name?: string; document_types?: string[] }, scopedSupplierId?: string | null) {
+  try {
+    const types = (params.document_types ?? []).map((t) => String(t).trim()).filter(Boolean).slice(0, 10);
+    if (!types.length) return { success: false, error: 'Name at least one document type.' };
+    const suppliers = await approvedSuppliers(db, buyerId);
+    const supplier = scopedSupplierId
+      ? suppliers.find((s) => s.id === scopedSupplierId)
+      : suppliers.find((s) => nameMatches(s.name, String(params.supplier_name ?? '')));
+    if (!supplier) return { success: false, error: `No connected supplier matches "${params.supplier_name ?? ''}".` };
+
+    const [{ data: reqs }, { data: defaults }, { data: acts }, { data: tpls }] = await Promise.all([
+      db.from('document_requests').select('id, document_type, title, status, fulfillment_status, created_at, due_date').eq('buyer_id', buyerId).eq('supplier_id', supplier.id).order('created_at', { ascending: false }).limit(300),
+      db.from('default_document_requirements').select('document_type, document_name').eq('buyer_id', buyerId).eq('is_required', true),
+      db.from('buyer_framework_activations').select('framework_id, supplier_id, requirement_frameworks(code)').eq('buyer_id', buyerId).is('deactivated_at', null),
+      db.from('custom_document_templates').select('id, template_name, document_type').eq('buyer_id', buyerId).eq('is_active', true),
+    ]);
+    const requests = (reqs ?? []) as any[];
+    const requestIds = requests.map((r) => r.id);
+    const { data: upl } = requestIds.length
+      ? await db.from('document_uploads').select('id, request_id, status, version, expiration_date, created_at').in('request_id', requestIds)
+      : { data: [] };
+
+    // Frameworks that apply to this supplier, and what they ask for.
+    const applying = ((acts ?? []) as any[]).filter((a) => a.supplier_id === null || a.supplier_id === supplier.id);
+    const fwIds = [...new Set(applying.map((a) => a.framework_id))] as string[];
+    const codeById = new Map(applying.map((a) => [a.framework_id, a.requirement_frameworks?.code ?? 'Framework']));
+    const evidence = await frameworkEvidence(db, fwIds);
+    const frameworkDocs = [...evidence].flatMap(([fid, docs]) => docs.map((d) => ({ code: String(codeById.get(fid)), ...d })));
+
+    const today = new Date();
+    const results = types.map((docType) => {
+      const mine = requests.filter((r) => docTypeMatches(r.document_type || r.title || '', docType));
+      const ids = new Set(mine.map((r) => r.id));
+      const situation = documentSituation(mine, ((upl ?? []) as any[]).filter((u) => ids.has(u.request_id)), today);
+      const template = ((tpls ?? []) as any[]).find((t) => docTypeMatches(t.document_type || '', docType) || docTypeMatches(t.template_name || '', docType));
+      return {
+        document_type: docType,
+        matched_as: mine[0]?.document_type ?? null,
+        required_by: whoRequires(docType, (defaults ?? []) as any[], frameworkDocs),
+        ...situation,
+        template: template ? { id: template.id, name: template.template_name } : null,
+      };
+    });
+
+    return {
+      success: true,
+      supplier: { id: supplier.id, name: supplier.name },
+      today: today.toISOString().slice(0, 10),
+      results,
+      note: 'state: none = never requested; requested = open request waiting on the supplier; in_review = a file is waiting for the buyer to review; rejected = last file rejected and nothing open; approved / expiring (within 60 days) / expired describe the newest approved copy. required_by empty means nothing the buyer has set up asks for this document.',
+    };
+  } catch (error) {
+    console.error('check_document_status failed', error);
+    return { success: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+// ============= REMINDERS (open requests) =============
+// A nudge on a request that is already open, instead of a duplicate request.
+// Queued through email_deliveries (manual_resend), the same outbox the
+// scheduled reminders use, so suppressions and notification settings apply.
+
+async function reminderRecipients(db: Db, supplierId: string) {
+  const out = new Map<string, { email: string; name: string; role: string; profileId: string | null }>();
+  const { data: supplier } = await db.from('suppliers').select('profile_id').eq('id', supplierId).maybeSingle();
+  if (supplier?.profile_id) {
+    const { data: p } = await db.from('profiles').select('id, email, full_name').eq('id', supplier.profile_id).maybeSingle();
+    if (p?.email) out.set(p.email.toLowerCase().trim(), { email: p.email.toLowerCase().trim(), name: p.full_name || 'Supplier team', role: 'owner', profileId: p.id });
+  }
+  const { data: users } = await db
+    .from('company_users')
+    .select('role, profiles(id, email, full_name)')
+    .eq('company_id', supplierId)
+    .eq('company_type', 'supplier')
+    .eq('status', 'active')
+    .eq('role', 'company_admin');
+  for (const row of (users ?? []) as any[]) {
+    const p = Array.isArray(row.profiles) ? row.profiles[0] : row.profiles;
+    if (p?.email) out.set(p.email.toLowerCase().trim(), { email: p.email.toLowerCase().trim(), name: p.full_name || 'Supplier team', role: row.role, profileId: p.id });
+  }
+  return [...out.values()];
+}
+
+export async function previewRequestReminder(db: Db, buyerId: string, params: { supplier_name?: string; document_types?: string[] }, scopedSupplierId?: string | null) {
+  const status = await checkDocumentStatus(db, buyerId, params, scopedSupplierId);
+  if (!status.success) return status;
+  const open = (status.results ?? []).filter((r: any) => r.state === 'requested' && r.open_request);
+  if (!open.length) {
+    return { success: false, error: 'Nothing to remind: none of these documents has an open request waiting on the supplier.', results: status.results };
+  }
+  const { data: rows } = await db.from('document_requests').select('id, status').in('id', open.map((r: any) => r.open_request.id));
+  const pendingIds = new Set(((rows ?? []) as any[]).filter((r) => r.status === 'pending').map((r) => r.id));
+  const items = open.filter((r: any) => pendingIds.has(r.open_request.id));
+  if (!items.length) return { success: false, error: 'Those requests already have a file waiting for your review, so there is nothing to remind the supplier about.' };
+  const recipients = await reminderRecipients(db, status.supplier!.id);
+  if (!recipients.length) return { success: false, error: `${status.supplier!.name} has no contact email on file, so a reminder can't be sent.` };
+  return {
+    requires_confirmation: true,
+    confirm_kind: 'send_request_reminder',
+    supplier: status.supplier,
+    items: items.map((r: any) => ({ document_type: r.document_type, request_id: r.open_request.id, requested_on: r.open_request.requested_on, due_date: r.open_request.due_date, days_overdue: r.open_request.days_overdue })),
+    recipient_count: recipients.length,
+    pending_params: { supplier_id: status.supplier!.id, supplier_name: status.supplier!.name, request_ids: items.map((r: any) => r.open_request.id) },
+  };
+}
+
+export async function sendRequestReminder(db: Db, buyerId: string, params: { supplier_id: string; supplier_name?: string; request_ids: string[] }) {
+  try {
+    const { data: reqs, error } = await db
+      .from('document_requests')
+      .select('id, title, due_date, status')
+      .in('id', params.request_ids ?? [])
+      .eq('buyer_id', buyerId)
+      .eq('supplier_id', params.supplier_id)
+      .eq('status', 'pending');
+    if (error) throw error;
+    const requests = (reqs ?? []) as any[];
+    if (!requests.length) return { success: false, error: 'Those requests are no longer open.' };
+    const recipients = await reminderRecipients(db, params.supplier_id);
+    if (!recipients.length) return { success: false, error: 'The supplier has no contact email on file.' };
+    const today = new Date().toISOString().slice(0, 10);
+    const overdue = requests.some((r) => r.due_date && r.due_date < today);
+    const subject = requests.length === 1
+      ? `${overdue ? 'Overdue' : 'Reminder'}: ${requests[0].title}${requests[0].due_date ? ` (due ${requests[0].due_date})` : ''}`
+      : `${overdue ? 'Overdue' : 'Reminder'}: ${requests.length} documents still needed`;
+    let queued = 0;
+    for (const rcp of recipients) {
+      const id = crypto.randomUUID();
+      const { data: delivery, error: insErr } = await db
+        .from('email_deliveries')
+        .insert({
+          id,
+          buyer_id: buyerId,
+          supplier_id: params.supplier_id,
+          recipient_profile_id: rcp.profileId,
+          recipient_email: rcp.email,
+          recipient_name: rcp.name,
+          recipient_role: rcp.role,
+          message_type: 'manual_resend',
+          status: 'queued',
+          idempotency_key: `manual-reminder/${id}`,
+          dedupe_key: `${[...requests.map((r) => r.id)].sort().join(',')}:${rcp.email}:manual_resend:${today}`,
+          template_key: 'document_request_reminder',
+          template_version: 1,
+          subject,
+          metadata: { reminder_stage: 'manual', sent_from: 'compliance_compass' },
+        })
+        .select('id')
+        .maybeSingle();
+      if (insErr) {
+        if (insErr.code === '23505') continue; // already reminded today
+        throw insErr;
+      }
+      await db.from('email_delivery_requests').insert(requests.map((r) => ({ delivery_id: delivery.id, request_id: r.id, purpose: 'manual_resend' })));
+      queued++;
+    }
+    return { success: true, queued, recipients: recipients.length, documents: requests.map((r) => r.title), supplier_name: params.supplier_name ?? null, already_sent_today: queued === 0 };
+  } catch (error) {
+    console.error('send_request_reminder failed', error);
+    return { success: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}

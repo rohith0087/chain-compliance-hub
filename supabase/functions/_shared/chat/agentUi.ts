@@ -72,6 +72,24 @@ export interface ChecklistVisual {
   items: { label: string; ok: boolean }[];
 }
 
+export type DocStatusState = 'none' | 'requested' | 'in_review' | 'rejected' | 'approved' | 'expiring' | 'expired';
+
+export interface DocStatusVisual {
+  kind: 'docstatus';
+  id: string;
+  title: string;
+  subtitle?: string;
+  supplier?: string;
+  rows: {
+    label: string;
+    state: DocStatusState;
+    tone: Tone;
+    /** "Requested Nov 2 · due Nov 16 · 18 days overdue" */
+    detail: string;
+    requiredBy: string[];
+  }[];
+}
+
 export interface FrameworkRow {
   code: string;
   name: string;
@@ -137,7 +155,8 @@ export type ChatVisual =
   | ChecklistVisual
   | FrameworksVisual
   | ResearchVisual
-  | TemplateVisual;
+  | TemplateVisual
+  | DocStatusVisual;
 
 export interface ChatAction {
   id: string;
@@ -313,6 +332,54 @@ function parseCoaValue(v: unknown): number | null {
 
 const levelTone = (level: string): Tone => (/high/i.test(level) ? 'crit' : /medium/i.test(level) ? 'warn' : 'good');
 
+const STATE_TONE: Record<DocStatusState, Tone> = {
+  none: 'neutral',
+  requested: 'warn',
+  in_review: 'warn',
+  rejected: 'crit',
+  approved: 'good',
+  expiring: 'warn',
+  expired: 'crit',
+};
+
+const shortDate = (iso?: string | null) =>
+  iso ? new Date(`${String(iso).slice(0, 10)}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }) : '';
+
+/** One plain line on where a document stands (from check_document_status). */
+export function situationDetail(s: any): string {
+  const o = s?.open_request;
+  const a = s?.approved_document;
+  const l = s?.latest_document;
+  const left = (d?: number | null) => (d === null || d === undefined ? '' : d < 0 ? ` · expired ${-d} days ago` : ` · ${d} days left`);
+  switch (s?.state as DocStatusState) {
+    case 'requested':
+      return [`Requested ${shortDate(o?.requested_on)}`, o?.due_date ? `due ${shortDate(o.due_date)}` : '', o?.days_overdue ? `${o.days_overdue} days overdue` : '', o?.has_rejected_upload ? 'last file rejected' : '']
+        .filter(Boolean)
+        .join(' · ');
+    case 'in_review':
+      return `Uploaded ${shortDate(l?.uploaded_on)} · waiting for your review`;
+    case 'rejected':
+      return `Last file rejected (${shortDate(l?.uploaded_on)}) · nothing open`;
+    case 'approved':
+    case 'expiring':
+    case 'expired':
+      return a?.expiration_date ? `Approved · expires ${shortDate(a.expiration_date)}${left(a.days_left)}` : 'Approved · no expiry date on file';
+    default:
+      return 'Never requested';
+  }
+}
+
+const STATE_LABEL: Record<DocStatusState, string> = {
+  none: 'Not requested',
+  requested: 'Requested',
+  in_review: 'In review',
+  rejected: 'Rejected',
+  approved: 'Approved',
+  expiring: 'Expiring',
+  expired: 'Expired',
+};
+export const docStateLabel = (s: DocStatusState) => STATE_LABEL[s] ?? s;
+
 export function buildVisuals(runs: ToolRun[], now: Date = new Date()): ChatVisual[] {
   const out: ChatVisual[] = [];
   const t = now.getTime();
@@ -448,6 +515,44 @@ export function buildVisuals(runs: ToolRun[], now: Date = new Date()): ChatVisua
             rows: sorted.map((d: any) => ({ label: humanize(String(d.name)), value: Number(d[k]) || 0, tone: 'neutral' as Tone, level: '' })),
           });
         }
+        break;
+      }
+      case 'check_document_status': {
+        const rows = ((r.results ?? []) as any[]).map((x) => ({
+          label: humanize(String(x.document_type)),
+          state: (x.state ?? 'none') as DocStatusState,
+          tone: STATE_TONE[(x.state ?? 'none') as DocStatusState] ?? 'neutral',
+          detail: situationDetail(x),
+          requiredBy: Array.isArray(x.required_by) ? x.required_by.map(String) : [],
+        }));
+        if (!rows.length) break;
+        const supplier = r.supplier?.name as string | undefined;
+        out.push({
+          kind: 'docstatus',
+          id,
+          title: supplier ? `What ${supplier} already has` : 'Document status',
+          subtitle: rows.length === 1 ? docStateLabel(rows[0].state) : `${rows.length} documents checked`,
+          supplier,
+          rows,
+        });
+        break;
+      }
+      case 'send_request_reminder': {
+        if (!r.requires_confirmation || !Array.isArray(r.items)) break;
+        out.push({
+          kind: 'docstatus',
+          id,
+          title: `Reminder to ${r.supplier?.name ?? 'the supplier'}`,
+          subtitle: `${r.recipient_count} contact${r.recipient_count === 1 ? '' : 's'} · not sent yet`,
+          supplier: r.supplier?.name,
+          rows: (r.items as any[]).map((it) => ({
+            label: humanize(String(it.document_type)),
+            state: 'requested' as DocStatusState,
+            tone: 'warn' as Tone,
+            detail: situationDetail({ state: 'requested', open_request: { requested_on: it.requested_on, due_date: it.due_date, days_overdue: it.days_overdue } }),
+            requiredBy: [],
+          })),
+        });
         break;
       }
       case 'get_frameworks': {
@@ -754,6 +859,46 @@ export function buildActions(runs: ToolRun[], opts: { scopedName?: string | null
     }
   }
 
+  for (const r of ok('check_document_status')) {
+    const supplier = String(r.supplier?.name ?? 'the supplier');
+    const results = (r.results ?? []) as any[];
+    const by = (st: string[]) => results.filter((x) => st.includes(x.state)).map((x) => String(x.document_type));
+    const none = by(['none', 'rejected']);
+    const open = by(['requested']);
+    const renew = by(['expiring', 'expired']);
+    const current = by(['approved']);
+    const review = by(['in_review']);
+    if (none.length) {
+      const formTpl = results.find((x) => none.includes(x.document_type) && x.template);
+      add({
+        id: 'ds-request',
+        label: `Request ${none.length === 1 ? humanize(none[0]) : `${none.length} documents`}`.slice(0, 48),
+        style: 'primary',
+        icon: 'send',
+        prompt: `Request ${none.join(', ')} from ${supplier}, due in 14 days${formTpl ? `, using the "${formTpl.template.name}" template` : ''}.`,
+      });
+    }
+    if (open.length) {
+      add({ id: 'ds-remind', label: `Remind ${supplier}`.slice(0, 48), style: none.length ? 'secondary' : 'primary', icon: 'mail', prompt: `Remind ${supplier} about the open request for ${open.join(', ')}.` });
+    }
+    if (renew.length) {
+      add({ id: 'ds-renew', label: `Request renewal`, style: none.length || open.length ? 'secondary' : 'primary', icon: 'send', prompt: `Request a renewed ${renew.join(', ')} from ${supplier} as a new version on top of the current one.` });
+    }
+    if (current.length) {
+      add({ id: 'ds-newver', label: 'Request a new version anyway', style: 'secondary', icon: 'send', prompt: `I still want a new version of ${current.join(', ')} from ${supplier}. Request it on top of the approved one.` });
+    }
+    if (review.length) add({ id: 'ds-review', label: 'Review uploads', style: review.length && !none.length && !open.length ? 'primary' : 'secondary', icon: 'open', open: { type: 'tab', tab: 'documents' } });
+  }
+
+  for (const r of runs.filter((x) => x.name === 'create_document_request' && x.result?.needs_decision)) {
+    const supplier = String(r.result.supplier_name ?? 'the supplier');
+    const skipped = (r.result.skipped ?? []) as any[];
+    const open = skipped.filter((s) => s.state === 'requested').map((s) => s.document_type);
+    const other = skipped.filter((s) => s.state !== 'requested' && s.state !== 'in_review').map((s) => s.document_type);
+    if (open.length) add({ id: 'ds-remind', label: `Remind ${supplier}`.slice(0, 48), style: 'primary', icon: 'mail', prompt: `Remind ${supplier} about the open request for ${open.join(', ')}.` });
+    if (other.length) add({ id: 'ds-newver', label: 'Request a new version', style: open.length ? 'secondary' : 'primary', icon: 'send', prompt: `Request a new version of ${other.join(', ')} from ${supplier} on top of the current one.` });
+  }
+
   for (const r of ok('check_document_templates')) {
     const missing = ((r.results ?? []) as any[]).filter((x) => !x.template);
     if (missing[0]) {
@@ -798,6 +943,8 @@ export function buildConfirm(pending: PendingActionLike | null | undefined, runs
     const res = activation.result;
     return { label: `Activate ${res.framework?.code ?? 'this framework'} for ${res.target_label ?? 'these suppliers'}?`, yes: 'Yes, activate', no: 'Not now' };
   }
+  const reminder = runs.find((r) => r.name === 'send_request_reminder' && r.result?.requires_confirmation);
+  if (reminder) return { label: `Send this reminder to ${reminder.result.supplier?.name ?? 'the supplier'}?`, yes: 'Yes, send it', no: 'Not now' };
   const template = runs.find((r) => r.name === 'draft_document_template' && r.result?.requires_confirmation);
   if (template) return { label: 'Save this template to your library?', yes: 'Yes, save it', no: 'Not now' };
   if (!pending?.awaitingConfirmation || !pending.type) return undefined;

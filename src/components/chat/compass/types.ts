@@ -33,6 +33,7 @@ export type {
   FrameworksVisual,
   ResearchVisual,
   TemplateVisual,
+  DocStatusVisual,
 } from "../../../../supabase/functions/_shared/chat/agentUi";
 import type { ChatVisual, ChatAction, ChatConfirm } from "../../../../supabase/functions/_shared/chat/agentUi";
 

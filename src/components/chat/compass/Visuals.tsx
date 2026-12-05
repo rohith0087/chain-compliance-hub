@@ -5,6 +5,7 @@ import {
   CalendarClock,
   CheckCircle2,
   ExternalLink,
+  FileSearch,
   FileSignature,
   FlaskConical,
   Gauge,
@@ -24,12 +25,14 @@ import type {
   FrameworksVisual,
   ResearchVisual,
   TemplateVisual,
+  DocStatusVisual,
   RankVisual,
   RunwayVisual,
   TileVisual,
   Tone,
   TrendVisual,
 } from "./types";
+import { docStateLabel } from "../../../../supabase/functions/_shared/chat/agentUi";
 import "./compass-viz.css";
 
 /* Charts drawn under an answer. Every value comes from the tool results the
@@ -46,6 +49,7 @@ const KIND_ICON = {
   frameworks: Layers,
   research: Globe,
   template: FileSignature,
+  docstatus: FileSearch,
 } as const;
 
 const TONE_LABEL: Record<Tone, string> = { good: "On track", warn: "Watch", crit: "Act now", neutral: "" };
@@ -133,6 +137,8 @@ function tableOf(v: ChatVisual): { head: string[]; rows: (string | number)[][] }
       };
     case "research":
       return { head: ["Document", "Why", "Authority"], rows: v.findings.map((f) => [f.name, f.detail ?? "", f.authority ?? ""]) };
+    case "docstatus":
+      return { head: ["Document", "Status", "Details", "Required by"], rows: v.rows.map((r) => [r.label, docStateLabel(r.state), r.detail, r.requiredBy.join(", ") || "Not required"]) };
     case "template":
       return { head: ["Section", "Field"], rows: v.sections.flatMap((sec) => sec.fields.map((f) => [sec.heading, f])) };
   }
@@ -640,6 +646,30 @@ function ResearchViz({ v }: { v: ResearchVisual }) {
   );
 }
 
+/* ---------------- what the supplier already has ---------------- */
+
+function DocStatusViz({ v }: { v: DocStatusVisual }) {
+  return (
+    <ul className="cv-ds">
+      {v.rows.map((r, i) => (
+        <li key={r.label + i} className="cv-ds-row" style={{ ["--d" as string]: `${i * 50}ms` }}>
+          <span className={`cv-ds-ic t-${r.tone}`} aria-hidden>
+            {r.tone === "neutral" ? <Send /> : <ToneIcon tone={r.tone} />}
+          </span>
+          <div className="cv-ds-main">
+            <div className="cv-ds-top">
+              <b>{r.label}</b>
+              <span className={`cv-ds-st t-${r.tone}`}>{docStateLabel(r.state)}</span>
+            </div>
+            <span className="cv-ds-detail">{r.detail}</span>
+            <span className="cv-ds-req">{r.requiredBy.length ? `Required by ${r.requiredBy.join(", ")}` : "Not in your requirements or active frameworks"}</span>
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /* ---------------- drafted template ---------------- */
 
 function TemplateViz({ v }: { v: TemplateVisual }) {
@@ -667,7 +697,7 @@ function TemplateViz({ v }: { v: TemplateVisual }) {
 function VisualCard({ v, onAsk }: { v: ChatVisual; onAsk?: (q: string) => void }) {
   const [table, setTable] = useState(false);
   const Icon = KIND_ICON[v.kind] ?? BarChart3;
-  const back = v.kind === "frameworks" || v.kind === "research" || v.kind === "template" ? "Card" : "Chart";
+  const back = v.kind === "frameworks" || v.kind === "research" || v.kind === "template" || v.kind === "docstatus" ? "Card" : "Chart";
   return (
     <figure className={`cv-card k-${v.kind}`}>
       <figcaption className="cv-head">
@@ -706,6 +736,8 @@ function VisualCard({ v, onAsk }: { v: ChatVisual; onAsk?: (q: string) => void }
           <ResearchViz v={v} />
         ) : v.kind === "template" ? (
           <TemplateViz v={v} />
+        ) : v.kind === "docstatus" ? (
+          <DocStatusViz v={v} />
         ) : (
           <ChecklistViz v={v} onAsk={onAsk} />
         )}

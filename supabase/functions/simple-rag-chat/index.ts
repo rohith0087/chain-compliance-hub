@@ -5664,13 +5664,12 @@ The user has you open beside the "${pageNow}" page of the workspace. When a ques
             metadata: msg.metadata || {} // Preserve metadata for tool tracking
           }));
         
-        // Check for pending actions in recent assistant messages
-        const assistantWithPending = recentMessages.find(
-          msg => msg.role === 'assistant' && msg.metadata?.pending_action
-        );
-        
-        if (assistantWithPending) {
-          pendingAction = assistantWithPending.metadata.pending_action;
+        // A pending action is only live on the latest assistant reply: once
+        // Compass has answered anything else, an older offer has lapsed.
+        // (conversationHistory is chronological, so the last one is newest.)
+        const lastAssistant = [...conversationHistory].reverse().find((msg) => msg.role === 'assistant');
+        if (lastAssistant?.metadata?.pending_action) {
+          pendingAction = lastAssistant.metadata.pending_action;
           console.log('Found pending action:', pendingAction);
         }
         
@@ -5791,7 +5790,12 @@ The user has you open beside the "${pageNow}" page of the workspace. When a ques
     }
 
     // ============= LLM-BASED PENDING ACTION INTERCEPTOR =============
-    // Use LLM to intelligently detect if user is confirming or modifying a pending action
+    // Use LLM to intelligently detect if user is confirming or modifying a pending action.
+    // A reply that asks for something different (a reminder, a new version, a
+    // question) is not a yes to the offer: it goes to the agent instead.
+    if (pendingAction?.type === 'create_document_request' && /\b(remind|reminder|nudge|chase|follow[ -]?up|new version|renew|instead|why|what|which|status)\b|\?/i.test(String(question || ''))) {
+      pendingAction = null;
+    }
     if (pendingAction) {
       const lastAssistantMsg = [...conversationHistory].reverse().find(m => m.role === 'assistant');
       
@@ -5855,17 +5859,29 @@ The user has you open beside the "${pageNow}" page of the workspace. When a ques
           ? `I didn't send a new request, because ${result.supplier_name} already has this:\n${skippedLine}\n\nI can remind them, or request a new version on top of the old one. Which would you like?`
           : `I couldn't create the request: ${result.error || 'Unknown error'}`;
       
+      // Next steps as buttons; no pending action is stored, so the user's
+      // reply ("remind them") goes to the agent with this answer in context.
+      const decisionRun = { name: 'create_document_request', args: finalParams, result };
+      const followActions = result.needs_decision
+        ? buildActions([decisionRun])
+        : result.success
+          ? [{ id: 'open-requests', label: 'Track requests', style: 'primary' as const, icon: 'open' as const, open: { type: 'tab' as const, tab: 'requests' } }]
+          : [];
       const assistantMsg = {
         session_id,
         role: 'assistant',
         content: responseText,
-        metadata: result.success ? { action: 'document_requests_created', data: result } : {}
+        metadata: {
+          ...(result.success ? { action: 'document_requests_created', data: result } : result.needs_decision ? { action: 'document_request_skipped', data: result } : {}),
+          ...(followActions.length ? { actions: followActions } : {}),
+        }
       };
       
           await supabase.from('chat_messages').insert([userMsg, assistantMsg]);
           
           return new Response(JSON.stringify({
             answer: responseText,
+            actions: followActions,
             structured_response: result.success ? {
               action: 'document_requests_created',
               data: result,

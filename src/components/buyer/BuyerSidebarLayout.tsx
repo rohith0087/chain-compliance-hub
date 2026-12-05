@@ -583,6 +583,13 @@ export function BuyerSidebarLayout({
     const settingsItem = navigationItems.find((i) => i.value === 'settings');
     const shortTitle = (item: NavigationItem) => (item.value === 'dashboard' ? 'Home' : item.value === 'requests' ? 'Requests' : item.title);
     const initial = user.name?.charAt(0)?.toUpperCase() || 'U';
+    const initials =
+      (profile?.full_name || user.name || '')
+        .split(/\s+/)
+        .filter(Boolean)
+        .slice(0, 2)
+        .map((w: string) => w[0]?.toUpperCase())
+        .join('') || initial;
 
     return (
       <div className={`ws3 flex w-full flex-col ${activeTab === 'messages' ? 'h-screen overflow-hidden' : ''} ${isImpersonating ? 'pt-12' : ''}`}>
@@ -642,18 +649,18 @@ export function BuyerSidebarLayout({
             <div className="ws-bar-r">
               <button
                 type="button"
-                className="ws-ask"
+                className={`ws-ask${compassOpen ? ' on' : ''}`}
                 aria-pressed={compassOpen}
                 aria-label="Ask Compass"
                 onClick={() => window.dispatchEvent(new CustomEvent('compass:toggle'))}
               >
                 <img src="/brand/compliance-compass.svg" alt="" aria-hidden="true" />
-                <span>{compassOpen ? 'Compass is open' : 'Ask Compass'}</span>
+                <span>Ask Compass</span>
                 <kbd>{isMac ? '⌘' : 'Ctrl'} J</kbd>
               </button>
 
               {(branches.length > 1 || hasAllBranchAccess) && (
-                <div className="ws-tool">
+                <div className="ws-branch">
                   <BranchSelector
                     branches={branches}
                     currentBranch={currentBranch}
@@ -664,7 +671,7 @@ export function BuyerSidebarLayout({
                 </div>
               )}
 
-              <div className="ws-tool hidden xl:block">
+              <div className="ws-tool search" title="Search">
                 <CommandPaletteSearch
                   onTabChange={onTabChange}
                   onShowRequestForm={onShowRequestForm}
@@ -708,11 +715,8 @@ export function BuyerSidebarLayout({
 
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <button type="button" className="ws-ico" style={{ padding: 0, overflow: 'hidden' }} aria-label="Account menu">
-                    <Avatar className="h-8 w-8">
-                      <AvatarImage src={profile?.avatar_url} />
-                      <AvatarFallback className="bg-primary text-primary-foreground text-sm">{initial}</AvatarFallback>
-                    </Avatar>
+                  <button type="button" className="ws-av" aria-label="Account menu">
+                    {profile?.avatar_url ? <img src={profile.avatar_url} alt="" /> : initials}
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-64 bg-popover">

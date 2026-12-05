@@ -136,7 +136,7 @@ function TableView({ v }: { v: ChatVisual }) {
 
 /* ---------------- tiles + score ring ---------------- */
 
-function ScoreRing({ value, label, tone }: { value: number; label: string; tone: Tone }) {
+export function ScoreRing({ value, label, tone }: { value: number; label: string; tone: Tone }) {
   const r = 32;
   const c = 2 * Math.PI * r;
   const [shown, setShown] = useState(0);
@@ -166,7 +166,7 @@ function ScoreRing({ value, label, tone }: { value: number; label: string; tone:
   );
 }
 
-function SplitBar({ parts }: { parts: NonNullable<TileVisual["split"]> }) {
+export function SplitBar({ parts }: { parts: NonNullable<TileVisual["split"]> }) {
   const boxRef = useRef<HTMLDivElement>(null);
   const { tip, show, hide } = useTip(boxRef);
   const total = parts.reduce((a, p) => a + p.value, 0) || 1;

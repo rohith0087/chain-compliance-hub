@@ -17,7 +17,8 @@ import ActionExecutor from "@/components/chat/ActionExecutor";
 import ChatDocumentViewer from "@/components/chat/ChatDocumentViewer";
 import ShareDialog from "@/components/chat/ShareDialog";
 import { CodeVisualizationRenderer } from "@/components/chat/CodeVisualizationRenderer";
-import AdvancedComplianceInsightsDashboard from "@/components/chat/AdvancedComplianceInsightsDashboard";
+import DocumentList from "@/components/chat/compass/Documents";
+import TodaySummary from "@/components/chat/compass/TodaySummary";
 import ComplianceEmailComposer from "@/components/chat/ComplianceEmailComposer";
 import { StructuredResponseRenderer, hasStructuredContent } from "@/components/chat/structured";
 import { topHelpArticles } from "@/components/help/helpRetrieval";
@@ -883,8 +884,7 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier, v
       return;
     }
     if (actionType === 'view_supplier_profile') {
-      localStorage.setItem('buyerDashboard_activeTab', 'suppliers');
-      navigate('/dashboard');
+      openWorkspaceTab('suppliers');
       return;
     }
     if (actionType === 'create_task') {
@@ -926,15 +926,26 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier, v
       return;
     }
     
+    // Open the tab inside the click so the browser doesn't block it, then
+    // point it at the signed URL once that arrives.
+    const tab = window.open('about:blank', '_blank');
     try {
       const { data, error } = await supabase.functions.invoke('secure-document-url', {
         body: { file_path: doc.file_path }
       });
       
       if (error) throw error;
+      if (!data?.url) throw new Error('No URL returned');
       
-      window.open(data.url, '_blank', 'noopener,noreferrer');
-    } catch (e: any) {
+      if (tab) {
+        tab.opener = null;
+        tab.location.href = data.url;
+      } else {
+        window.open(data.url, '_blank', 'noopener,noreferrer');
+      }
+    } catch (e) {
+      tab?.close();
+      console.error('Open document failed', e);
       toast({
         title: "Error",
         description: "Failed to open document.",
@@ -943,7 +954,7 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier, v
     }
   }
 
-  async function handleCopyDocumentLink(doc: DocumentReference) {
+  async function handleCopyDocumentLink(doc: DocumentReference): Promise<boolean> {
     try {
       const { data, error } = await supabase.functions.invoke('document-link-handler', {
         body: {
@@ -961,15 +972,18 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier, v
       await navigator.clipboard.writeText(shareableUrl);
       
       toast({
-        title: "Link copied!",
-        description: "Document link copied to clipboard",
+        title: "Link copied",
+        description: "Anyone with the link can view this document for 30 days.",
       });
-    } catch (e: any) {
+      return true;
+    } catch (e) {
+      console.error("Copy document link failed", e);
       toast({
-        title: "Error",
-        description: "Failed to copy link.",
+        title: "Couldn't copy the link",
+        description: "Please try again.",
         variant: "destructive"
       });
+      return false;
     }
   }
 
@@ -1318,22 +1332,14 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier, v
         )}
 
         {/* Compliance Insights Dashboard - AI Tool Triggered */}
-        {!isError && parsed.type === 'compliance_insights_dashboard' && parsed.metrics && companyInfo && (
-          <div className="my-4">
-            <AdvancedComplianceInsightsDashboard
-              companyId={companyInfo.id}
-              companyType={companyInfo.type}
-              initialData={{
-                metrics: {
-                  ...parsed.metrics,
-                  trend_data: parsed.metrics.trend_data || []
-                },
-                supplier_metrics: parsed.supplier_metrics || [],
-                ai_insights: parsed.ai_insights || []
-              }}
-              timeframe={(parsed.timeframe as '7D' | '30D' | '90D' | '1Y') || '30D'}
-            />
-          </div>
+        {!isError && parsed.type === 'compliance_insights_dashboard' && parsed.metrics && (
+          <TodaySummary
+            metrics={parsed.metrics}
+            suppliers={parsed.supplier_metrics || []}
+            insights={parsed.ai_insights || []}
+            timeframe={parsed.timeframe}
+            onAsk={isLoading ? undefined : (q) => sendMessage(q)}
+          />
         )}
 
         {/* Email Composer - Compliance Follow-up Emails */}
@@ -1400,195 +1406,13 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier, v
 
         {/* Documents list */}
         {!isError && normalizedDocs && normalizedDocs.length > 0 && (
-          <div className="space-y-4">
-            <h4 className="font-semibold text-foreground flex items-center gap-2">
-              <FileText className="w-4 h-4" />
-              Documents ({normalizedDocs.length})
-            </h4>
-
-            {/* Top 3 */}
-            <div className="grid gap-3">
-              {normalizedDocs.slice(0, 3).map((doc, index) => (
-                <Card
-                  key={doc.id || index}
-                  className={`border-l-4 transition-all hover:shadow-lg ${getStatusColor(doc.status)}`}
-                >
-                  <div className="flex items-start justify-between gap-4 p-4">
-                    <div className="flex-1 space-y-2">
-                      <div className="flex items-center gap-2">
-                        {getStatusIcon(doc.status)}
-                        <h3 className="font-semibold text-lg text-foreground">{doc.title}</h3>
-                      </div>
-
-                      {doc.supplier_name && (
-                        <div className="flex items-center gap-2 text-muted-foreground">
-                          <Building className="w-4 h-4" />
-                          <span>{doc.supplier_name}</span>
-                        </div>
-                      )}
-
-                      <div className="flex items-center gap-3 flex-wrap">
-                        <Badge className="bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-400">
-                          {doc.document_type}
-                        </Badge>
-
-                        {doc.expiration_date && (
-                          <div className="flex items-center gap-1 text-sm text-muted-foreground">
-                            <Calendar className="w-4 h-4" />
-                            <span>
-                              Expires:{" "}
-                              {(() => {
-                                try {
-                                  return format(new Date(doc.expiration_date), "MMM dd, yyyy");
-                                } catch {
-                                  return String(doc.expiration_date);
-                                }
-                              })()}
-                            </span>
-                          </div>
-                        )}
-
-                        <Badge
-                          variant="outline"
-                          className={`capitalize ${
-                            doc.status === "approved"
-                              ? "bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950 dark:text-emerald-400"
-                              : doc.status === "pending_review"
-                              ? "bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-950 dark:text-amber-400"
-                              : "bg-red-100 text-red-800 border-red-300 dark:bg-red-950 dark:text-red-400"
-                          }`}
-                        >
-                          {doc.status.replace("_", " ")}
-                        </Badge>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-col gap-2">
-                      {doc.file_path && (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => handleViewDocumentInNewWindow(doc)}
-                          className="gap-2 hover:bg-primary/10"
-                        >
-                          <ExternalLink className="w-4 h-4" />
-                          View
-                        </Button>
-                      )}
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => handleCopyDocumentLink(doc)}
-                        className="gap-2 hover:bg-primary/10"
-                      >
-                        <Link className="w-4 h-4" />
-                        Copy Link
-                      </Button>
-                    </div>
-                  </div>
-                </Card>
-              ))}
-            </div>
-
-            {/* Collapsible for rest */}
-            {normalizedDocs.length > 3 && (
-              <Collapsible>
-                <CollapsibleTrigger asChild>
-                  <Button
-                    variant="ghost"
-                    className="w-full justify-center gap-2 text-muted-foreground hover:text-foreground"
-                  >
-                    <span>Show {normalizedDocs.length - 3} more documents</span>
-                    <ChevronDown className="w-4 h-4" />
-                  </Button>
-                </CollapsibleTrigger>
-                <CollapsibleContent className="mt-3">
-                  <div className="grid gap-3">
-                    {normalizedDocs.slice(3).map((doc, index) => (
-                      <Card
-                        key={doc.id || `rest-${index}`}
-                        className={`border-l-4 transition-all hover:shadow-lg ${getStatusColor(doc.status)}`}
-                      >
-                        <div className="flex items-start justify-between gap-4 p-4">
-                          <div className="flex-1 space-y-2">
-                            <div className="flex items-center gap-2">
-                              {getStatusIcon(doc.status)}
-                              <h3 className="font-semibold text-lg text-foreground">{doc.title}</h3>
-                            </div>
-
-                            {doc.supplier_name && (
-                              <div className="flex items-center gap-2 text-muted-foreground">
-                                <Building className="w-4 h-4" />
-                                <span>{doc.supplier_name}</span>
-                              </div>
-                            )}
-
-                            <div className="flex items-center gap-3 flex-wrap">
-                              <Badge className="bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-400">
-                                {doc.document_type}
-                              </Badge>
-
-                              {doc.expiration_date && (
-                                <div className="flex items-center gap-1 text-sm text-muted-foreground">
-                                  <Calendar className="w-4 h-4" />
-                                  <span>
-                                    Expires:{" "}
-                                    {(() => {
-                                      try {
-                                        return format(new Date(doc.expiration_date), "MMM dd, yyyy");
-                                      } catch {
-                                        return String(doc.expiration_date);
-                                      }
-                                    })()}
-                                  </span>
-                                </div>
-                              )}
-
-                              <Badge
-                                variant="outline"
-                                className={`capitalize ${
-                                  doc.status === "approved"
-                                    ? "bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950 dark:text-emerald-400"
-                                    : doc.status === "pending_review"
-                                    ? "bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-950 dark:text-amber-400"
-                                    : "bg-red-100 text-red-800 border-red-300 dark:bg-red-950 dark:text-red-400"
-                                }`}
-                              >
-                                {doc.status.replace("_", " ")}
-                              </Badge>
-                            </div>
-                          </div>
-
-                          {doc.file_path && (
-                            <div className="flex flex-col gap-2">
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => handleViewDocumentInNewWindow(doc)}
-                                className="gap-2 hover:bg-primary/10"
-                              >
-                                <ExternalLink className="w-4 h-4" />
-                                View
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => handleCopyDocumentLink(doc)}
-                                className="gap-2 hover:bg-primary/10"
-                              >
-                                <Link className="w-4 h-4" />
-                                Copy Link
-                              </Button>
-                            </div>
-                          )}
-                        </div>
-                      </Card>
-                    ))}
-                  </div>
-                </CollapsibleContent>
-              </Collapsible>
-            )}
-          </div>
+          <DocumentList
+            docs={normalizedDocs}
+            onPreview={(doc) => handleViewDocument(doc)}
+            onOpenTab={(doc) => void handleViewDocumentInNewWindow(doc)}
+            onCopyLink={(doc) => handleCopyDocumentLink(doc)}
+            onAsk={isLoading ? undefined : (q) => sendMessage(q)}
+          />
         )}
 
         {/* Quick actions */}
@@ -1753,8 +1577,19 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier, v
       navigate(o.path);
       return;
     }
-    localStorage.setItem("buyerDashboard_activeTab", o.tab);
-    navigate("/dashboard");
+    openWorkspaceTab(o.tab);
+  }
+
+  /** Shows a dashboard tab. Beside the docked panel the dashboard is already
+   *  mounted, so it is told directly; from the full-page chat it reads the
+   *  saved tab when it mounts. */
+  function openWorkspaceTab(tab: string) {
+    localStorage.setItem("buyerDashboard_activeTab", tab);
+    localStorage.setItem("supplierDashboard_activeTab", tab === "suppliers" ? "connections" : tab);
+    window.dispatchEvent(new CustomEvent("compass:open-tab", { detail: { tab } }));
+    if (location.pathname !== "/dashboard") navigate("/dashboard");
+    // Below 1100px the panel covers the page: get out of the way.
+    if (variant === "panel" && window.innerWidth < 1100) onClose?.();
   }
 
   async function copyMessage(m: Message) {
@@ -1788,7 +1623,9 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier, v
   /** Runs a next-step button: asks the agent, or jumps into the workspace. */
   function actOn(m: Message, label: string, prompt?: string, open?: ChatAction["open"]) {
     if (open) {
-      openSource({ n: 0, kind: "record", title: label, kicker: "", snippet: "", open });
+      // Older replies sent "Track requests" to the documents tab.
+      const target = open.type === "tab" && /^track requests$/i.test(label) ? { ...open, tab: "requests" } : open;
+      openSource({ n: 0, kind: "record", title: label, kicker: "", snippet: "", open: target });
       return;
     }
     if (!prompt || isLoading) return;

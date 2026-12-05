@@ -63,9 +63,6 @@ export default function EmptyState(props: Props) {
   const suggestions = buildSuggestions(props);
   return (
     <div className={`cc-empty${compact ? " compact" : ""}`}>
-      <div className="cc-orb" aria-hidden>
-        <img src="/brand/compliance-compass-on-dark.svg" alt="" />
-      </div>
       <h2>
         {greeting} <span>{scopedName ? `What do you want to know about ${scopedName}?` : "What do you want to know?"}</span>
       </h2>

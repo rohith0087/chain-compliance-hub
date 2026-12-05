@@ -217,6 +217,19 @@ const BuyerDashboard = ({ user, onLogout, onRoleSwitch, impersonatedBuyerId }: B
     localStorage.setItem('buyerDashboard_activeTab', activeTab);
   }, [activeTab]);
 
+  // Compliance Compass buttons ("Open documents", "Track requests", ...) ask
+  // for a tab while the dashboard is already mounted beside the chat panel.
+  useEffect(() => {
+    const onOpenTab = (e: Event) => {
+      const tab = (e as CustomEvent<{ tab?: string }>).detail?.tab;
+      if (!tab) return;
+      if (tab === 'documents') setDocumentsKey((k) => k + 1);
+      setActiveTab(tab);
+    };
+    window.addEventListener('compass:open-tab', onOpenTab);
+    return () => window.removeEventListener('compass:open-tab', onOpenTab);
+  }, []);
+
   // Fetch buyer profile data and dashboard stats (top-level metrics only)
   useEffect(() => {
     const fetchDashboardData = async () => {

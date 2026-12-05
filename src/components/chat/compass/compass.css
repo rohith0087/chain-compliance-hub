@@ -60,7 +60,7 @@
   background: var(--cc-page);
 }
 .cc.embedded { background: transparent; }
-.cc button { font: inherit; }
+:where(.cc) button { font: inherit; }
 .cc :focus-visible { outline: 2px solid var(--cc-green); outline-offset: 2px; }
 
 /* ---------- header ---------- */
@@ -139,18 +139,8 @@
 /* ---------- empty state ---------- */
 .cc-empty { padding: min(12vh, 96px) 0 24px; animation: ccIn 0.6s var(--cc-ease) both; }
 .cc-empty.compact { padding-top: 28px; }
-.cc-orb {
-  width: 52px;
-  height: 52px;
-  border-radius: 16px;
-  display: grid;
-  place-items: center;
-  background: radial-gradient(circle at 30% 25%, #1d5446, #06130f 70%);
-  box-shadow: 0 16px 34px -14px rgba(18, 160, 110, 0.7);
-}
-.cc-orb img { width: 29px; height: 29px; }
 .cc-empty h2 {
-  margin-top: 22px;
+  margin-top: 0;
   font: 500 clamp(24px, 3.2vw, 32px)/1.15 var(--cc-disp);
   letter-spacing: -0.035em;
   color: var(--cc-ink);

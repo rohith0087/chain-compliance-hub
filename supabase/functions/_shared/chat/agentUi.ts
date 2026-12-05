@@ -514,7 +514,7 @@ export function buildActions(runs: ToolRun[], opts: { scopedName?: string | null
         prompt: `Draft a short email to ${r.supplier_name} letting them know about the new document request${r.created_count === 1 ? '' : 's'}${r.due_date ? ` due ${r.due_date}` : ''}.`,
       });
     }
-    add({ id: 'open-requests', label: 'Track requests', style: 'secondary', icon: 'open', open: { type: 'tab', tab: 'documents' } });
+    add({ id: 'open-requests', label: 'Track requests', style: 'secondary', icon: 'open', open: { type: 'tab', tab: 'requests' } });
   }
 
   if (ok('get_compliance_metrics').length) {

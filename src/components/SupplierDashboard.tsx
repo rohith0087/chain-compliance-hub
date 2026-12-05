@@ -147,6 +147,18 @@ const SupplierDashboard = ({ user, onLogout, onRoleSwitch, impersonatedSupplierI
     localStorage.setItem('supplierDashboard_activeTab', activeTab);
   }, [activeTab]);
 
+  // Compliance Compass buttons ask for a tab while this dashboard is mounted.
+  // Buyer-side tab names map onto the supplier workspace.
+  useEffect(() => {
+    const SUPPLIER_TAB: Record<string, string> = { suppliers: 'connections', compliance: 'overview', dashboard: 'overview' };
+    const onOpenTab = (e: Event) => {
+      const tab = (e as CustomEvent<{ tab?: string }>).detail?.tab;
+      if (tab) setActiveTab(SUPPLIER_TAB[tab] ?? tab);
+    };
+    window.addEventListener('compass:open-tab', onOpenTab);
+    return () => window.removeEventListener('compass:open-tab', onOpenTab);
+  }, []);
+
   // Calculate stats from real data
   const stats = {
     pendingRequests: documentRequests.filter(req => req.status === 'pending').length,

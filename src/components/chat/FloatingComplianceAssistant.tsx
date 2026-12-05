@@ -12,6 +12,8 @@ import './compass/dock.css';
    around the workspace. Ctrl/Cmd+J toggles it; Esc closes it. */
 
 const OPEN_KEY = 'compass_dock_open';
+/** Read by ChatPage (panel) and sent once it is ready. Same key there. */
+const PENDING_PROMPT_KEY = 'compass_pending_prompt';
 const hiddenRoutes = ['/chat', '/audit-assistant'];
 
 const TAB_LABELS: Record<string, string> = {
@@ -93,6 +95,36 @@ export function FloatingComplianceAssistant() {
   }, [location.pathname, docked]);
 
   const toggle = useCallback((next?: boolean) => setOpen((o) => (typeof next === 'boolean' ? next : !o)), []);
+
+  // Other parts of the app open Compass without holding a ref to it:
+  //   compass:toggle  { open?: boolean }  open, close or flip the panel
+  //   compass:ask     { prompt: string }  open the panel and send the prompt
+  // The panel's chat picks the prompt up from sessionStorage, so it still
+  // arrives when the chat mounts for the first time.
+  useEffect(() => {
+    const onToggle = (e: Event) => {
+      const next = (e as CustomEvent<{ open?: boolean }>).detail?.open;
+      toggle(typeof next === 'boolean' ? next : undefined);
+    };
+    const onAsk = (e: Event) => {
+      const prompt = String((e as CustomEvent<{ prompt?: string }>).detail?.prompt || '').trim();
+      if (!prompt) return;
+      try { sessionStorage.setItem(PENDING_PROMPT_KEY, prompt); } catch { /* private mode */ }
+      setOpen(true);
+      window.dispatchEvent(new Event('compass:pending'));
+    };
+    window.addEventListener('compass:toggle', onToggle);
+    window.addEventListener('compass:ask', onAsk);
+    return () => {
+      window.removeEventListener('compass:toggle', onToggle);
+      window.removeEventListener('compass:ask', onAsk);
+    };
+  }, [toggle]);
+
+  // Let buttons elsewhere (the workspace bar) show whether the panel is open.
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent('compass:state', { detail: { open: docked } }));
+  }, [docked]);
 
   // Focus the composer when the panel opens; give focus back to the launcher when it closes.
   useEffect(() => {

@@ -402,18 +402,40 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier, v
   // Fires the parked prompt exactly once, after the session context the send
   // path depends on has loaded. The ref is cleared before sending so a
   // re-render (or a later refresh) can't replay the message.
+  // The panel also takes prompts from buttons elsewhere in the app
+  // (compass:ask → sessionStorage → compass:pending), see FloatingComplianceAssistant.
+  const [pendingTick, setPendingTick] = useState(0);
+  useEffect(() => {
+    if (!isPanel) return;
+    const take = () => {
+      let prompt: string | null = null;
+      try {
+        prompt = sessionStorage.getItem("compass_pending_prompt");
+        sessionStorage.removeItem("compass_pending_prompt");
+      } catch { /* private mode */ }
+      if (!prompt) return;
+      pendingAutoSendRef.current = prompt;
+      setPendingTick((n) => n + 1);
+    };
+    take();
+    window.addEventListener("compass:pending", take);
+    return () => window.removeEventListener("compass:pending", take);
+  }, [isPanel]);
+
   useEffect(() => {
     if (!pendingAutoSendRef.current) return;
-    if (!companyInfo || !user) return;
-    const prompt = pendingAutoSendRef.current;
-    pendingAutoSendRef.current = null;
-    const t = setTimeout(() => sendMessage(prompt), 100);
+    if (!companyInfo || !user || isLoading) return;
+    const t = setTimeout(() => {
+      const prompt = pendingAutoSendRef.current;
+      pendingAutoSendRef.current = null;
+      if (prompt) void sendMessage(prompt);
+    }, 100);
     return () => clearTimeout(t);
     // sendMessage is a plain function declaration, so it is a new reference each
-    // render; listing it would re-run this effect constantly. The ref guard above
-    // is what makes the send happen exactly once.
+    // render; listing it would re-run this effect constantly. The ref, cleared
+    // when the send fires, is what makes it happen exactly once.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [companyInfo, user]);
+  }, [companyInfo, user, isLoading, pendingTick]);
 
   /* ---- Effects ---- */
 

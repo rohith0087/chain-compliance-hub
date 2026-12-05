@@ -94,6 +94,8 @@ import { WhatsNewDialog } from '@/components/shared/WhatsNewDialog';
 import { APP_VERSION } from '@/config/version';
 import { getWorkspaceProfileForIndustry } from '@/config/workspaceProfiles';
 import { navIconClass, navSubIconClass } from '@/design/system';
+import { setWorkspaceV3Preference } from '@/hooks/useWorkspaceV3';
+import '@/design/workspace-v3.css';
 
 // Version button component for sidebar footer
 function VersionButton() {
@@ -175,6 +177,8 @@ interface BuyerSidebarLayoutProps {
   complianceDecisionsEnabled?: boolean;
   dossiersEnabled?: boolean;
   emailReplyIngestionEnabled?: boolean;
+  /** 'v3' renders the refreshed workspace: a top bar instead of the sidebar. */
+  variant?: 'classic' | 'v3';
 }
 
 export function BuyerSidebarLayout({
@@ -194,7 +198,8 @@ export function BuyerSidebarLayout({
   requirementEngineEnabled = false,
   complianceDecisionsEnabled = false,
   dossiersEnabled = false,
-  emailReplyIngestionEnabled = false
+  emailReplyIngestionEnabled = false,
+  variant = 'classic'
 }: BuyerSidebarLayoutProps) {
   const navigate = useNavigate();
   const location = useLocation();
@@ -377,6 +382,22 @@ export function BuyerSidebarLayout({
     setCurrentBranch(currentBranch);
   }, [currentBranch, setCurrentBranch]);
 
+  // Refreshed workspace: mark the page (hides the floating Compass launcher,
+  // which the bar's "Ask Compass" replaces) and track whether Compass is open.
+  const isV3 = variant === 'v3';
+  const [compassOpen, setCompassOpen] = useState(false);
+  useEffect(() => {
+    if (!isV3) return;
+    document.body.classList.add('ws3-on');
+    const onState = (e: Event) => setCompassOpen(!!(e as CustomEvent<{ open?: boolean }>).detail?.open);
+    window.addEventListener('compass:state', onState);
+    setCompassOpen(document.body.classList.contains('cc-docked'));
+    return () => {
+      document.body.classList.remove('ws3-on');
+      window.removeEventListener('compass:state', onState);
+    };
+  }, [isV3]);
+
   // Workspace profile (terminology pack) driven by buyer industry
   const wsProfile = getWorkspaceProfileForIndustry(buyerProfile?.industry);
   const wsTerms = wsProfile.terms;
@@ -555,6 +576,199 @@ export function BuyerSidebarLayout({
         break;
     }
   };
+
+  if (isV3) {
+    const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform);
+    const topItems = navigationItems.filter((i) => i.value !== 'settings');
+    const settingsItem = navigationItems.find((i) => i.value === 'settings');
+    const shortTitle = (item: NavigationItem) => (item.value === 'dashboard' ? 'Home' : item.value === 'requests' ? 'Requests' : item.title);
+    const initial = user.name?.charAt(0)?.toUpperCase() || 'U';
+
+    return (
+      <div className={`ws3 flex w-full flex-col ${activeTab === 'messages' ? 'h-screen overflow-hidden' : ''} ${isImpersonating ? 'pt-12' : ''}`}>
+        <header className="ws-bar">
+          <div className="ws-bar-in">
+            <button type="button" className="ws-logo" onClick={() => handleMenuClick('dashboard')} aria-label="Home">
+              <img className="on-light" src="/brand/lockup-horizontal-color.svg" alt="TraceR2C" />
+              <img className="on-dark" src="/brand/lockup-horizontal-color-on-dark.svg" alt="" aria-hidden="true" />
+            </button>
+
+            <nav className="ws-nav" aria-label="Workspace">
+              {topItems.map((item) => {
+                const on = isActiveRoute(item.value) || hasActiveSubmenu(item);
+                if (!item.submenu) {
+                  return (
+                    <button
+                      key={item.value}
+                      type="button"
+                      data-guide-id={`nav-${item.value}`}
+                      className={`ws-nav-a${on ? ' on' : ''}`}
+                      aria-current={on ? 'page' : undefined}
+                      onClick={() => handleMenuClick(item.value)}
+                    >
+                      {shortTitle(item)}
+                      {item.badge ? <i>{item.badge}</i> : null}
+                    </button>
+                  );
+                }
+                return (
+                  <DropdownMenu key={item.value}>
+                    <DropdownMenuTrigger asChild>
+                      <button type="button" data-guide-id={`nav-${item.value}`} className={`ws-nav-a${on ? ' on' : ''}`}>
+                        {shortTitle(item)}
+                        <ChevronDown className="chev" />
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start" className="w-60">
+                      {item.submenu.map((sub) => {
+                        const SubIcon = sub.icon;
+                        return (
+                          <DropdownMenuItem
+                            key={sub.value}
+                            onClick={() => handleMenuClick(sub.value)}
+                            className={`gap-2 ${isActiveRoute(sub.value) ? 'bg-muted font-medium' : ''}`}
+                          >
+                            {SubIcon && <SubIcon className="h-4 w-4 text-muted-foreground" />}
+                            {sub.title}
+                          </DropdownMenuItem>
+                        );
+                      })}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                );
+              })}
+            </nav>
+
+            <div className="ws-bar-r">
+              <button
+                type="button"
+                className="ws-ask"
+                aria-pressed={compassOpen}
+                aria-label="Ask Compass"
+                onClick={() => window.dispatchEvent(new CustomEvent('compass:toggle'))}
+              >
+                <img src="/brand/compliance-compass.svg" alt="" aria-hidden="true" />
+                <span>{compassOpen ? 'Compass is open' : 'Ask Compass'}</span>
+                <kbd>{isMac ? '⌘' : 'Ctrl'} J</kbd>
+              </button>
+
+              {(branches.length > 1 || hasAllBranchAccess) && (
+                <div className="ws-tool">
+                  <BranchSelector
+                    branches={branches}
+                    currentBranch={currentBranch}
+                    onBranchChange={switchBranch}
+                    loading={branchesLoading}
+                    showAllBranchesOption={hasAllBranchAccess}
+                  />
+                </div>
+              )}
+
+              <div className="ws-tool hidden xl:block">
+                <CommandPaletteSearch
+                  onTabChange={onTabChange}
+                  onShowRequestForm={onShowRequestForm}
+                  onShowSettings={onShowSettings}
+                  onShowQuickOnboarding={onShowQuickOnboarding}
+                  onShowBulkInvite={onShowBulkInvite}
+                  buyerId={resolvedCompanyId || buyerProfile?.id}
+                  onSelectSupplier={() => onTabChange('suppliers')}
+                  onSelectDocument={(documentId) => {
+                    sessionStorage.setItem('highlight_document_request_id', documentId);
+                    onTabChange('documents');
+                  }}
+                  onSelectOnboarding={() => onTabChange('onboarding')}
+                />
+              </div>
+
+              {hasRole('supplier') && (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button type="button" className="ws-ico" onClick={() => onRoleSwitch('supplier')} aria-label="Switch to Supplier">
+                      <ArrowLeftRight />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent>Switch to Supplier</TooltipContent>
+                </Tooltip>
+              )}
+
+              <div className="ws-tool"><ThemeToggle /></div>
+              <div className="ws-tool">
+                <NotificationCenter
+                  onNavigate={(tab, referenceId) => {
+                    if (tab === 'create-onboarding') {
+                      onTabChange('onboarding');
+                      return;
+                    }
+                    onTabChange(tab);
+                    if (referenceId) sessionStorage.setItem('highlight_document_request_id', referenceId);
+                  }}
+                />
+              </div>
+
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button type="button" className="ws-ico" style={{ padding: 0, overflow: 'hidden' }} aria-label="Account menu">
+                    <Avatar className="h-8 w-8">
+                      <AvatarImage src={profile?.avatar_url} />
+                      <AvatarFallback className="bg-primary text-primary-foreground text-sm">{initial}</AvatarFallback>
+                    </Avatar>
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-64 bg-popover">
+                  <div className="flex items-center gap-3 p-3">
+                    <Avatar className="h-10 w-10">
+                      <AvatarImage src={profile?.avatar_url} />
+                      <AvatarFallback className="bg-primary text-primary-foreground">{initial}</AvatarFallback>
+                    </Avatar>
+                    <div className="flex flex-col min-w-0">
+                      <span className="text-sm font-medium truncate">{profile?.full_name || user.name}</span>
+                      <span className="text-xs text-muted-foreground truncate">{buyerProfile?.company_name || profile?.email}</span>
+                    </div>
+                  </div>
+                  <DropdownMenuSeparator />
+                  {settingsItem?.submenu ? (
+                    settingsItem.submenu.map((sub) => {
+                      const SubIcon = sub.icon;
+                      return (
+                        <DropdownMenuItem key={sub.value} onClick={() => handleMenuClick(sub.value)} className="gap-2">
+                          {SubIcon && <SubIcon className="h-4 w-4" />}
+                          {sub.title}
+                        </DropdownMenuItem>
+                      );
+                    })
+                  ) : (
+                    <DropdownMenuItem onClick={onShowSettings} className="gap-2">
+                      <Settings className="h-4 w-4" />
+                      Settings
+                    </DropdownMenuItem>
+                  )}
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onClick={() => setWorkspaceV3Preference(false)} className="gap-2">
+                    <PanelLeft className="h-4 w-4" />
+                    Back to the classic layout
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => navigate('/help')} className="gap-2">
+                    <HelpCircle className="h-4 w-4" />
+                    Help & Support
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onClick={onLogout} className="gap-2 text-destructive focus:text-destructive">
+                    <LogOut className="h-4 w-4" />
+                    Sign out
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+          </div>
+        </header>
+
+        <main className={`flex-1 ${activeTab === 'messages' ? 'overflow-hidden' : ''}`}>
+          <div className={`ws-wrap${activeTab === 'messages' ? ' flush' : ''}`}>{children}</div>
+        </main>
+      </div>
+    );
+  }
 
   return (
     <div className={`flex w-full ${activeTab === 'messages' ? 'h-screen overflow-hidden' : 'min-h-screen'} ${isImpersonating ? 'pt-12' : ''}`}>
@@ -1134,6 +1348,10 @@ export function BuyerSidebarLayout({
                     </div>
                   </div>
                   <DropdownMenuSeparator />
+                  <DropdownMenuItem onClick={() => setWorkspaceV3Preference(true)} className="gap-2">
+                    <Compass className="h-4 w-4" />
+                    Try the new workspace
+                  </DropdownMenuItem>
                   <DropdownMenuItem onClick={() => navigate('/help')} className="gap-2">
                     <HelpCircle className="h-4 w-4" />
                     Help & Support

@@ -50,6 +50,8 @@ import { BuyerOverviewDashboard } from '@/components/dashboard/BuyerOverviewDash
 import { BuyerFocusDashboard } from '@/components/dashboard/BuyerFocusDashboard';
 import { BuyerPulseDashboard } from '@/components/dashboard/BuyerPulseDashboard';
 import { useBuyerDashboardView } from '@/hooks/useBuyerDashboardView';
+import { useWorkspaceV3 } from '@/hooks/useWorkspaceV3';
+import { WorkspaceHome } from '@/components/dashboard/WorkspaceHome';
 import { motion } from 'framer-motion';
 import { Users, Clock, AlertTriangle } from 'lucide-react';
 import { useCommunicationThreads } from '@/hooks/useCommunicationThreads';
@@ -146,6 +148,7 @@ const BuyerDashboard = ({ user, onLogout, onRoleSwitch, impersonatedBuyerId }: B
   const { enabled: complianceDecisionsEnabled, loading: complianceDecisionsLoading } = useComplianceDecisionsFeature(companyId);
   const { enabled: dossiersEnabled, loading: dossiersLoading } = useDossiersFeature(companyId);
   const { enabled: emailReplyIngestionEnabled, loading: emailReplyIngestionLoading } = useOrganizationFeature('email_reply_ingestion_v1',companyId,'buyer');
+  const { enabled: workspaceV3 } = useWorkspaceV3(companyId);
 
   useEffect(() => {
     if (!dossiersLoading && !dossiersEnabled && activeTab === 'dossiers') {
@@ -389,6 +392,7 @@ const BuyerDashboard = ({ user, onLogout, onRoleSwitch, impersonatedBuyerId }: B
         complianceDecisionsEnabled={complianceDecisionsEnabled}
         dossiersEnabled={dossiersEnabled}
         emailReplyIngestionEnabled={emailReplyIngestionEnabled}
+        variant={workspaceV3 ? 'v3' : 'classic'}
       >
         {/* Dashboard Content */}
         {activeTab === 'dashboard' && companyId && (
@@ -399,6 +403,13 @@ const BuyerDashboard = ({ user, onLogout, onRoleSwitch, impersonatedBuyerId }: B
                 onNavigateToTab={setActiveTab} 
               />
             </div>
+          ) : workspaceV3 ? (
+            <WorkspaceHome
+              buyerId={companyId}
+              branchId={!allBranchesView && currentBranch?.id ? currentBranch.id : null}
+              onTabChange={setActiveTab}
+              onNewRequest={handleNewRequest}
+            />
           ) : dashboardView === 'overview' ? (
             <BuyerOverviewDashboard
               buyerId={companyId}

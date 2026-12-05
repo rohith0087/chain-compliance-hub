@@ -5,11 +5,12 @@
 export type SourceOpen =
   | { type: "tab"; tab: string }
   | { type: "route"; path: string }
-  | { type: "document"; id: string; file_path?: string | null; title?: string | null };
+  | { type: "document"; id: string; file_path?: string | null; title?: string | null }
+  | { type: "url"; url: string };
 
 export interface ChatSource {
   n: number;
-  kind: "help" | "requirement" | "document" | "supplier" | "metric" | "record";
+  kind: "help" | "requirement" | "document" | "supplier" | "metric" | "record" | "web";
   title: string;
   kicker: string;
   snippet: string;
@@ -29,6 +30,9 @@ export type {
   TrendVisual,
   CoaVisual,
   ChecklistVisual,
+  FrameworksVisual,
+  ResearchVisual,
+  TemplateVisual,
 } from "../../../../supabase/functions/_shared/chat/agentUi";
 import type { ChatVisual, ChatAction, ChatConfirm } from "../../../../supabase/functions/_shared/chat/agentUi";
 

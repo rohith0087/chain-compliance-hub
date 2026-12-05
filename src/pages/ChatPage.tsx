@@ -16,7 +16,7 @@ import DailyInsightsPanel from "@/components/chat/DailyInsightsPanel";
 import ActionExecutor from "@/components/chat/ActionExecutor";
 import ChatDocumentViewer from "@/components/chat/ChatDocumentViewer";
 import ShareDialog from "@/components/chat/ShareDialog";
-import { CodeVisualizationRenderer } from "@/components/chat/CodeVisualizationRenderer";
+import { useBranchContext } from "@/contexts/BranchContext";
 import DocumentList from "@/components/chat/compass/Documents";
 import TodaySummary from "@/components/chat/compass/TodaySummary";
 import ComplianceEmailComposer from "@/components/chat/ComplianceEmailComposer";
@@ -273,6 +273,7 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier, v
   const { t: wsT } = useWorkspaceProfile();
   const { toast } = useToast();
   const navigate = useNavigate();
+  const { currentBranch, allBranchesView } = useBranchContext();
   const location = useLocation();
 
   const [companyInfo, setCompanyInfo] = useState<CompanyInfo>(null);
@@ -648,6 +649,9 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier, v
             company_type: companyInfo.type,
             industry: companyInfo.industry || "General",
             timezone,
+            // Requests the agent creates are filed under this branch, so the
+            // branch-filtered Requests tab shows them.
+            branch_id: allBranchesView ? null : (currentBranch?.id ?? localStorage.getItem("selectedBranchId")),
             ...(isPanel && pageContext ? { page: pageContext } : {}),
           },
           // Product how-to grounding from the in-app Help Center.
@@ -1320,16 +1324,8 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier, v
           />
         )}
 
-        {/* Code Visualization - PRIORITY RENDERING */}
-        {!isError && parsed.type === 'code_visualization' && parsed.code && parsed.data && (
-          <div className="my-4">
-            <CodeVisualizationRenderer
-              code={parsed.code}
-              data={parsed.data}
-              summary={parsed.summary || ''}
-            />
-          </div>
-        )}
+        {/* Code-generated charts ran in a blob: iframe the site's CSP blocks;
+            the server now turns their data into native charts (meta.visuals). */}
 
         {/* Compliance Insights Dashboard - AI Tool Triggered */}
         {!isError && parsed.type === 'compliance_insights_dashboard' && parsed.metrics && (
@@ -1575,6 +1571,10 @@ const ChatPage: React.FC<ChatPageProps> = ({ embedded = false, lockedSupplier, v
     }
     if (o.type === "route") {
       navigate(o.path);
+      return;
+    }
+    if (o.type === "url") {
+      if (/^https?:\/\//i.test(o.url)) window.open(o.url, "_blank", "noopener,noreferrer");
       return;
     }
     openWorkspaceTab(o.tab);

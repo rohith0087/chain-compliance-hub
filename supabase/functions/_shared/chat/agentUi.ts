@@ -72,7 +72,72 @@ export interface ChecklistVisual {
   items: { label: string; ok: boolean }[];
 }
 
-export type ChatVisual = TileVisual | RankVisual | RunwayVisual | TrendVisual | CoaVisual | ChecklistVisual;
+export interface FrameworkRow {
+  code: string;
+  name: string;
+  authority?: string | null;
+  /** "All suppliers", "Test Client only", "6 suppliers" */
+  scope: string;
+  since?: string | null;
+  by?: string | null;
+  total: number;
+  met: number;
+  pending: number;
+  gaps: number;
+  evidence?: { label: string; status: 'met' | 'pending' | 'missing' }[];
+}
+
+export interface FrameworkSuggestion {
+  code: string;
+  name: string;
+  authority?: string | null;
+  reason: string;
+  /** Has a published version with requirements, so it can be activated now. */
+  ready: boolean;
+  documents: string[];
+}
+
+export interface FrameworksVisual {
+  kind: 'frameworks';
+  id: string;
+  title: string;
+  subtitle?: string;
+  supplier?: string;
+  active: FrameworkRow[];
+  suggested: FrameworkSuggestion[];
+}
+
+export interface ResearchVisual {
+  kind: 'research';
+  id: string;
+  title: string;
+  subtitle?: string;
+  summary: string;
+  findings: { name: string; detail?: string; authority?: string }[];
+  sources: { title: string; url: string; host: string }[];
+}
+
+export interface TemplateVisual {
+  kind: 'template';
+  id: string;
+  title: string;
+  subtitle?: string;
+  status: 'draft' | 'saved';
+  documentType: string;
+  sections: { heading: string; fields: string[] }[];
+  fieldCount: number;
+}
+
+export type ChatVisual =
+  | TileVisual
+  | RankVisual
+  | RunwayVisual
+  | TrendVisual
+  | CoaVisual
+  | ChecklistVisual
+  | FrameworksVisual
+  | ResearchVisual
+  | TemplateVisual;
 
 export interface ChatAction {
   id: string;
@@ -354,14 +419,128 @@ export function buildVisuals(runs: ToolRun[], now: Date = new Date()): ChatVisua
         break;
       }
 
+      case 'generate_visualization_code': {
+        // The old custom-code chart can't run under the site's CSP; draw its
+        // data with the native charts instead.
+        const rows = (Array.isArray(r.data) ? r.data : []).filter((d: any) => d && typeof d === 'object' && 'name' in d);
+        if (rows.length < 2) break;
+        const keys = Object.keys(rows[0]).filter((k) => k !== 'name' && rows.every((d: any) => typeof d[k] === 'number' || d[k] == null));
+        if (!keys.length) break;
+        const title = String(r.chart_config?.title || r.summary || 'Chart');
+        const timeLike = rows.every((d: any) => /^\d{4}-\d{2}(-\d{2})?$|^[A-Z][a-z]{2} \d{1,2}$|^W\d+/.test(String(d.name)));
+        if (timeLike || keys.length > 1) {
+          out.push({
+            kind: 'trend',
+            id,
+            title,
+            labels: rows.map((d: any) => String(d.name)),
+            series: keys.slice(0, 4).map((k) => ({ name: humanize(k), data: rows.map((d: any) => Number(d[k]) || 0) })),
+          });
+        } else {
+          const k = keys[0];
+          const sorted = [...rows].sort((a: any, b: any) => (Number(b[k]) || 0) - (Number(a[k]) || 0)).slice(0, 12);
+          const max = Math.max(1, ...sorted.map((d: any) => Number(d[k]) || 0));
+          out.push({
+            kind: 'rank',
+            id,
+            title,
+            max,
+            rows: sorted.map((d: any) => ({ label: humanize(String(d.name)), value: Number(d[k]) || 0, tone: 'neutral' as Tone, level: '' })),
+          });
+        }
+        break;
+      }
+      case 'get_frameworks': {
+        const active = (r.active ?? []) as FrameworkRow[];
+        const suggested = (r.suggested ?? []) as FrameworkSuggestion[];
+        if (!active.length && !suggested.length) break;
+        const supplier = r.supplier?.name as string | undefined;
+        out.push({
+          kind: 'frameworks',
+          id,
+          title: supplier ? `${possessive(supplier)} frameworks` : 'Your frameworks',
+          subtitle: `${active.length} active${suggested.length ? ` · ${suggested.length} suggested` : ''}`,
+          supplier,
+          active: active.slice(0, 8),
+          suggested: suggested.slice(0, 4),
+        });
+        break;
+      }
+      case 'activate_framework': {
+        if (!r.requires_confirmation || !Array.isArray(r.evidence)) break;
+        const items = (r.evidence as { name: string; on_file?: boolean }[]).map((e) => ({ label: e.name, ok: !!e.on_file }));
+        if (!items.length) break;
+        out.push({
+          kind: 'checklist',
+          id,
+          title: `${r.framework?.code ?? 'Framework'} · what it asks for`,
+          subtitle: `For ${r.target_label ?? 'the selected suppliers'}${r.request_count ? ` · ${r.request_count} request${r.request_count === 1 ? '' : 's'} on confirm` : ''}`,
+          supplier: r.single_supplier_name ?? undefined,
+          done: items.filter((x) => x.ok).length,
+          total: items.length,
+          items,
+        });
+        break;
+      }
+      case 'research_compliance_requirements': {
+        const sources = ((r.sources ?? []) as { title?: string; url?: string }[])
+          .filter((x) => typeof x.url === 'string' && /^https?:\/\//.test(x.url))
+          .slice(0, 8)
+          .map((x) => {
+            let host = '';
+            try { host = new URL(x.url as string).hostname.replace(/^www\./, ''); } catch { /* keep blank */ }
+            return { title: String(x.title || host || x.url), url: String(x.url), host };
+          });
+        const findings = ((r.documents ?? []) as any[])
+          .filter((d) => d && d.name)
+          .slice(0, 8)
+          .map((d) => ({ name: String(d.name), detail: d.why ? String(d.why) : undefined, authority: d.authority ? String(d.authority) : undefined }));
+        if (!r.summary && !findings.length) break;
+        out.push({
+          kind: 'research',
+          id,
+          title: r.topic ? `Research · ${String(r.topic).slice(0, 70)}` : 'Research',
+          subtitle: `${sources.length} source${sources.length === 1 ? '' : 's'} · searched ${r.searched_at ? String(r.searched_at).slice(0, 10) : 'today'}`,
+          summary: String(r.summary ?? ''),
+          findings,
+          sources,
+        });
+        break;
+      }
+      case 'draft_document_template': {
+        const d = r.draft;
+        if (!d || !Array.isArray(d.sections)) break;
+        const sections = (d.sections as { heading: string; fields: { label: string }[] | string[] }[]).map((sec) => ({
+          heading: String(sec.heading),
+          fields: (sec.fields ?? []).map((f: any) => String(typeof f === 'string' ? f : f.label)),
+        }));
+        out.push({
+          kind: 'template',
+          id,
+          title: String(d.title || 'Document template'),
+          subtitle: r.requires_confirmation ? 'Draft · not saved yet' : 'Saved to your template library',
+          status: r.requires_confirmation ? 'draft' : 'saved',
+          documentType: humanize(String(d.document_type || '')),
+          sections,
+          fieldCount: sections.reduce((n, sec) => n + sec.fields.length, 0),
+        });
+        break;
+      }
       case 'get_document_timeseries': {
         const labels = (r.labels ?? []) as string[];
         const series = ((r.series ?? []) as any[]).filter((s) => Array.isArray(s?.data));
         if (labels.length < 2 || series.length === 0) break;
+        const names = series.map((s) => String(s.name ?? '').toLowerCase());
+        const title =
+          names.length === 2 && names.some((n) => n.includes('approv')) && names.some((n) => n.includes('reject'))
+            ? 'Approvals and rejections'
+            : names.length === 1
+              ? `${humanize(names[0] || 'Document')} over time`
+              : 'Document activity';
         out.push({
           kind: 'trend',
           id,
-          title: 'Document activity',
+          title,
           subtitle: r.window_days ? `Last ${r.window_days} days · by ${r.bucket_size ?? 'day'}` : undefined,
           labels,
           series: series.slice(0, 4).map((s) => ({ name: humanize(String(s.name ?? 'Documents')), data: s.data.map((n: unknown) => Number(n) || 0) })),
@@ -526,6 +705,68 @@ export function buildActions(runs: ToolRun[], opts: { scopedName?: string | null
     add({ id: 'coa-email', label: 'Email the lab results', style: 'secondary', icon: 'mail', prompt: 'Draft an email to the supplier of the failed lot asking for a corrective action and a retest COA.' });
   }
 
+  for (const r of ok('get_frameworks')) {
+    const supplier = r.supplier?.name as string | undefined;
+    const target = supplier ?? 'all suppliers';
+    const ready = ((r.suggested ?? []) as FrameworkSuggestion[]).filter((f) => f.ready);
+    const notReady = ((r.suggested ?? []) as FrameworkSuggestion[]).filter((f) => !f.ready);
+    if (ready[0]) {
+      add({
+        id: 'fw-activate',
+        label: `Activate ${ready[0].code} for ${supplier ?? 'all suppliers'}`,
+        style: 'primary',
+        icon: 'send',
+        prompt: `Activate the ${ready[0].code} framework for ${target}.`,
+      });
+    }
+    const gappy = ((r.active ?? []) as FrameworkRow[]).find((f) => f.gaps > 0);
+    if (gappy && supplier) {
+      add({
+        id: 'fw-gaps',
+        label: `Request missing ${gappy.code} evidence`,
+        style: 'primary',
+        icon: 'send',
+        prompt: `Request the missing ${gappy.code} evidence from ${supplier}. Due in 14 days, high priority.`,
+      });
+    }
+    if (notReady[0]) {
+      add({
+        id: 'fw-research',
+        label: `Research ${notReady[0].code} requirements`,
+        style: 'secondary',
+        icon: 'search',
+        prompt: `Research what documents ${notReady[0].name} requires from suppliers, with sources.`,
+      });
+    }
+    add({ id: 'open-frameworks', label: 'Open frameworks', style: 'secondary', icon: 'open', open: { type: 'tab', tab: 'frameworks' } });
+  }
+
+  for (const r of ok('research_compliance_requirements')) {
+    const first = ((r.documents ?? []) as any[]).find((d) => d?.name);
+    if (first) {
+      add({
+        id: 'research-template',
+        label: `Draft a ${String(first.name).slice(0, 40)} template`,
+        style: 'primary',
+        icon: 'doc',
+        prompt: `Check whether we have a template for "${first.name}". If not, draft one using this research.`,
+      });
+    }
+  }
+
+  for (const r of ok('check_document_templates')) {
+    const missing = ((r.results ?? []) as any[]).filter((x) => !x.template);
+    if (missing[0]) {
+      add({
+        id: 'template-draft',
+        label: `Draft a ${humanize(String(missing[0].document_type)).slice(0, 40)} template`,
+        style: 'primary',
+        icon: 'doc',
+        prompt: `Draft a template for ${humanize(String(missing[0].document_type))}.`,
+      });
+    }
+  }
+
   // The first action is the primary one; keep at most one primary and four in all.
   let primarySeen = false;
   return out
@@ -552,6 +793,13 @@ const CONFIRMABLE: Record<string, string> = {
 export function buildConfirm(pending: PendingActionLike | null | undefined, runs: ToolRun[]): ChatConfirm | undefined {
   const draft = runs.find((r) => r.name === 'draft_generic_email' && r.result?.requires_confirmation);
   if (draft) return { label: 'Send this email?', yes: 'Yes, send it', no: 'Not now' };
+  const activation = runs.find((r) => r.name === 'activate_framework' && r.result?.requires_confirmation);
+  if (activation) {
+    const res = activation.result;
+    return { label: `Activate ${res.framework?.code ?? 'this framework'} for ${res.target_label ?? 'these suppliers'}?`, yes: 'Yes, activate', no: 'Not now' };
+  }
+  const template = runs.find((r) => r.name === 'draft_document_template' && r.result?.requires_confirmation);
+  if (template) return { label: 'Save this template to your library?', yes: 'Yes, save it', no: 'Not now' };
   if (!pending?.awaitingConfirmation || !pending.type) return undefined;
   const label = CONFIRMABLE[pending.type];
   if (!label) return undefined;

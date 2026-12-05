@@ -3,7 +3,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { markdownComponents } from "@/components/chat/MarkdownMessage";
-import { ChevronRight, FileText, Building2, BookOpen, ListChecks, BarChart3, Database } from "lucide-react";
+import { ChevronRight, FileText, Building2, BookOpen, ListChecks, BarChart3, Database, Globe } from "lucide-react";
 import { linkifyCitations, citedSources } from "./citations";
 import type { ChatSource } from "./types";
 
@@ -33,12 +33,14 @@ const KIND_ICON = {
   requirement: ListChecks,
   metric: BarChart3,
   record: Database,
+  web: Globe,
 } as const;
 
 function openLabel(src: ChatSource): string {
   if (!src.open) return "";
   if (src.open.type === "document") return "Open the document";
   if (src.open.type === "route" && src.open.path === "/help") return "Read the full guide";
+  if (src.open.type === "url") return "Open the source";
   return "Open in the workspace";
 }
 

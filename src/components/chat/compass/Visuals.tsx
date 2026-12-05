@@ -4,8 +4,12 @@ import {
   BarChart3,
   CalendarClock,
   CheckCircle2,
+  ExternalLink,
+  FileSignature,
   FlaskConical,
   Gauge,
+  Globe,
+  Layers,
   ListChecks,
   OctagonAlert,
   Send,
@@ -17,6 +21,9 @@ import type {
   ChatVisual,
   ChecklistVisual,
   CoaVisual,
+  FrameworksVisual,
+  ResearchVisual,
+  TemplateVisual,
   RankVisual,
   RunwayVisual,
   TileVisual,
@@ -36,6 +43,9 @@ const KIND_ICON = {
   trend: TrendingUp,
   coa: FlaskConical,
   checklist: ListChecks,
+  frameworks: Layers,
+  research: Globe,
+  template: FileSignature,
 } as const;
 
 const TONE_LABEL: Record<Tone, string> = { good: "On track", warn: "Watch", crit: "Act now", neutral: "" };
@@ -113,6 +123,18 @@ function tableOf(v: ChatVisual): { head: string[]; rows: (string | number)[][] }
       return { head: ["Analyte", "Result", "Spec", "Status"], rows: v.rows.map((r) => [r.name, r.display, r.limit, TONE_LABEL[r.tone] || "—"]) };
     case "checklist":
       return { head: ["Required document", "Status"], rows: v.items.map((i) => [i.label, i.ok ? "On file" : "Missing"]) };
+    case "frameworks":
+      return {
+        head: ["Framework", "Applies to", "Activated", "Met", "In review", "Missing"],
+        rows: [
+          ...v.active.map((f) => [f.code, f.scope, [f.since, f.by].filter(Boolean).join(" by ") || "—", f.met, f.pending, f.gaps]),
+          ...v.suggested.map((f) => [f.code, "Suggested", "Not active", "—", "—", "—"]),
+        ],
+      };
+    case "research":
+      return { head: ["Document", "Why", "Authority"], rows: v.findings.map((f) => [f.name, f.detail ?? "", f.authority ?? ""]) };
+    case "template":
+      return { head: ["Section", "Field"], rows: v.sections.flatMap((sec) => sec.fields.map((f) => [sec.heading, f])) };
   }
 }
 
@@ -506,11 +528,146 @@ function ChecklistViz({ v, onAsk }: { v: ChecklistVisual; onAsk?: (q: string) =>
   );
 }
 
+/* ---------------- frameworks ---------------- */
+
+function FrameworksViz({ v, onAsk }: { v: FrameworksVisual; onAsk?: (q: string) => void }) {
+  const target = v.supplier ?? "all my suppliers";
+  return (
+    <div className="cv-fw">
+      {v.active.length === 0 ? (
+        <p className="cv-fw-empty">No framework is active{v.supplier ? ` for ${v.supplier}` : ""} yet.</p>
+      ) : (
+        <ul className="cv-fw-list">
+          {v.active.map((f, i) => {
+            const pct = f.total ? Math.round((f.met / f.total) * 100) : 0;
+            const tone: Tone = !f.total ? "neutral" : f.gaps ? "crit" : f.pending ? "warn" : "good";
+            return (
+              <li key={f.code} className="cv-fw-row" style={{ ["--d" as string]: `${i * 50}ms` }}>
+                <div className="cv-fw-top">
+                  <span className="cv-fw-code">{f.code}</span>
+                  <span className="cv-fw-name">{f.name}</span>
+                  <span className="cv-fw-pct">{f.total ? `${pct}%` : "—"}</span>
+                </div>
+                <div className="cv-fw-meta">
+                  <span>{f.scope}</span>
+                  {(f.since || f.by) && <span>Since {[f.since, f.by].filter(Boolean).join(" · by ")}</span>}
+                  {f.authority && <span>{f.authority}</span>}
+                </div>
+                {f.total > 0 && (
+                  <>
+                    <div className="cv-fw-bar" aria-hidden>
+                      <span className="good" style={{ width: `${(f.met / f.total) * 100}%` }} />
+                      <span className="warn" style={{ width: `${(f.pending / f.total) * 100}%` }} />
+                      <span className="miss" style={{ width: `${(f.gaps / f.total) * 100}%` }} />
+                    </div>
+                    <div className="cv-fw-counts">
+                      <span><ToneIcon tone="good" />{f.met} met</span>
+                      {f.pending > 0 && <span><ToneIcon tone="warn" />{f.pending} in review</span>}
+                      {f.gaps > 0 && <span><ToneIcon tone="crit" />{f.gaps} missing</span>}
+                      {tone === "crit" && onAsk && (
+                        <button type="button" className="cv-mini" onClick={() => onAsk(`Which ${f.code} requirements are missing for ${target}? Request them.`)}>
+                          <Send aria-hidden /> Close gaps
+                        </button>
+                      )}
+                    </div>
+                  </>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {v.suggested.length > 0 && (
+        <div className="cv-fw-sug">
+          <h5>Worth adding</h5>
+          <ul>
+            {v.suggested.map((s) => (
+              <li key={s.code}>
+                <div>
+                  <b>{s.code}</b> <span className="cv-fw-sname">{s.name}</span>
+                  <p>{s.reason}</p>
+                  {s.documents.length > 0 && <p className="cv-fw-docs">Asks for: {s.documents.slice(0, 4).join(", ")}{s.documents.length > 4 ? ` +${s.documents.length - 4} more` : ""}</p>}
+                </div>
+                {onAsk && (
+                  <button
+                    type="button"
+                    className="cv-mini"
+                    onClick={() =>
+                      onAsk(s.ready ? `Activate the ${s.code} framework for ${target}.` : `Research what ${s.code} requires from suppliers and which documents to collect.`)
+                    }
+                  >
+                    {s.ready ? <><Layers aria-hidden /> Activate</> : <><Globe aria-hidden /> Research</>}
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ---------------- web research ---------------- */
+
+function ResearchViz({ v }: { v: ResearchVisual }) {
+  return (
+    <div className="cv-rs">
+      {v.summary && <p className="cv-rs-sum">{v.summary}</p>}
+      {v.findings.length > 0 && (
+        <ol className="cv-rs-list">
+          {v.findings.map((f, i) => (
+            <li key={f.name + i}>
+              <b>{f.name}</b>
+              {f.detail && <span>{f.detail}</span>}
+              {f.authority && <em>{f.authority}</em>}
+            </li>
+          ))}
+        </ol>
+      )}
+      {v.sources.length > 0 && (
+        <div className="cv-rs-src">
+          {v.sources.map((s) => (
+            <a key={s.url} href={s.url} target="_blank" rel="noopener noreferrer" title={s.title}>
+              <ExternalLink aria-hidden />
+              {s.host}
+            </a>
+          ))}
+        </div>
+      )}
+      <p className="cv-rs-note">Found on the web. Reference only, not legal advice.</p>
+    </div>
+  );
+}
+
+/* ---------------- drafted template ---------------- */
+
+function TemplateViz({ v }: { v: TemplateVisual }) {
+  return (
+    <div className="cv-tpl">
+      <div className="cv-tpl-head">
+        <span className={`cv-tpl-st ${v.status}`}>{v.status === "saved" ? "Saved" : "Draft"}</span>
+        {v.documentType && <span>{v.documentType}</span>}
+        <span>{v.sections.length} sections · {v.fieldCount} fields · signature block</span>
+      </div>
+      <ol className="cv-tpl-secs">
+        {v.sections.map((sec) => (
+          <li key={sec.heading}>
+            <b>{sec.heading}</b>
+            <span>{sec.fields.join(" · ")}</span>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
 /* ---------------- card ---------------- */
 
 function VisualCard({ v, onAsk }: { v: ChatVisual; onAsk?: (q: string) => void }) {
   const [table, setTable] = useState(false);
   const Icon = KIND_ICON[v.kind] ?? BarChart3;
+  const back = v.kind === "frameworks" || v.kind === "research" || v.kind === "template" ? "Card" : "Chart";
   return (
     <figure className={`cv-card k-${v.kind}`}>
       <figcaption className="cv-head">
@@ -524,10 +681,10 @@ function VisualCard({ v, onAsk }: { v: ChatVisual; onAsk?: (q: string) => void }
           className={`cv-toggle${table ? " on" : ""}`}
           onClick={() => setTable((t) => !t)}
           aria-pressed={table}
-          title={table ? "Show the chart" : "Show as a table"}
+          title={table ? `Show the ${back.toLowerCase()}` : "Show as a table"}
         >
           {table ? <BarChart3 aria-hidden /> : <Table2 aria-hidden />}
-          {table ? "Chart" : "Table"}
+          {table ? back : "Table"}
         </button>
       </figcaption>
       <div className="cv-body">
@@ -543,6 +700,12 @@ function VisualCard({ v, onAsk }: { v: ChatVisual; onAsk?: (q: string) => void }
           <TrendViz v={v} />
         ) : v.kind === "coa" ? (
           <CoaViz v={v} />
+        ) : v.kind === "frameworks" ? (
+          <FrameworksViz v={v} onAsk={onAsk} />
+        ) : v.kind === "research" ? (
+          <ResearchViz v={v} />
+        ) : v.kind === "template" ? (
+          <TemplateViz v={v} />
         ) : (
           <ChecklistViz v={v} onAsk={onAsk} />
         )}
